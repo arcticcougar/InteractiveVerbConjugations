@@ -709,10 +709,11 @@
     background: var(--chip-bg);
     color: #ffffff;
     font-family: inherit;
-    font-size: 15px;
+    font-size: 14px;
     line-height: 1;
     cursor: pointer;
     vertical-align: middle;
+    text-decoration: none;
   }
   .practiceLaunchBtn:hover {
     border-color: var(--selected-border);
@@ -722,12 +723,6 @@
   .practiceLaunchBtn:focus-visible {
     outline: 1px solid var(--selected-border);
     outline-offset: 2px;
-  }
-  .leaderboardLaunchBtn {
-    font-size: 14px;
-  }
-  .infinitiveGameLaunchBtn {
-    font-size: 14px;
   }
   .meaning {
     font-size: 16px;
@@ -2184,9 +2179,6 @@
     color: var(--accent);
     font-weight: 900;
   }
-  .flashcardLaunchBtn {
-    font-size: 14px;
-  }
   .flashcardIntroPanel {
     max-width: 820px;
   }
@@ -2836,6 +2828,117 @@
     font-size: 14px;
     font-weight: 700;
   }
+  .appGuide {
+    display: block;
+    padding: 0;
+    background: transparent;
+  }
+  .appGuide > summary {
+    padding: 9px 10px;
+    color: var(--section-color);
+    font-size: 15px;
+    font-weight: 850;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+  .appGuideBody {
+    display: grid;
+    gap: 7px;
+    padding: 0 10px 10px;
+  }
+  .appGuideIntro {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .sidebarActivityGrid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .sidebarActivityBtn {
+    min-height: 44px;
+    padding: 7px 8px;
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    column-gap: 7px;
+    align-content: center;
+    text-align: left;
+    border: 0;
+    border-radius: 8px;
+    background: var(--tense-bg);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .sidebarActivityBtn:hover,
+  .sidebarActivityBtn:focus-visible {
+    background: var(--hover-bg);
+  }
+  .sidebarActivityBtn:focus-visible {
+    outline: 1px solid var(--selected-border);
+    outline-offset: 1px;
+  }
+  .sidebarActivityBtn--weekly {
+    min-height: 46px;
+    background: var(--selected-bg);
+  }
+  .sidebarActivityIcon {
+    grid-row: 1 / 3;
+    align-self: center;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 800;
+  }
+  .sidebarActivityName {
+    align-self: end;
+    font-size: 12px;
+    font-weight: 900;
+    line-height: 1.15;
+  }
+  .sidebarActivityHint {
+    align-self: start;
+    color: var(--muted);
+    font-size: 9.5px;
+    font-weight: 650;
+    line-height: 1.2;
+  }
+  .sidebarScreenGuide {
+    border: 0;
+    background: transparent;
+  }
+  .sidebarScreenGuide summary {
+    padding: 5px 0;
+    color: var(--note-subhead-color);
+    font-size: 11px;
+    font-weight: 850;
+    cursor: pointer;
+  }
+  .sidebarScreenGuideBody {
+    display: grid;
+    gap: 5px;
+    padding: 0 0 3px;
+  }
+  .sidebarScreenGuideRow {
+    display: grid;
+    grid-template-columns: 48px 1fr;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 650;
+    line-height: 1.25;
+  }
+  .sidebarScreenGuideRow strong {
+    color: var(--text);
+    font-weight: 900;
+  }
   @media (max-width: 900px) {
     .practiceOptionsGrid,
     .practiceColumns,
@@ -2997,7 +3100,63 @@
     <div id="detail"></div>
   </main>
 
-  <aside class="card helperCard" aria-label="Tense helper">
+  <aside class="card helperCard" aria-label="Help, activities, and tense coach">
+    <details class="appGuide" open>
+      <summary id="appGuideTitle">Choose an activity</summary>
+      <div class="appGuideBody">
+        <p class="appGuideIntro">The current Essential 55 lesson opens automatically. You can switch activity here at any time.</p>
+        <nav class="sidebarActivityGrid" aria-label="Learning activities">
+          <button class="sidebarActivityBtn sidebarActivityBtn--weekly" type="button" data-sidebar-action="weekly">
+            <span class="sidebarActivityIcon" aria-hidden="true">55</span>
+            <span class="sidebarActivityName">Essential 55 weekly course</span>
+            <span class="sidebarActivityHint">Open the current guided lesson</span>
+          </button>
+          <button class="sidebarActivityBtn" type="button" data-sidebar-action="practice">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#127918;</span>
+            <span class="sidebarActivityName">Conjugation practice</span>
+            <span class="sidebarActivityHint">Test the selected verb or set</span>
+          </button>
+          <button class="sidebarActivityBtn" type="button" data-sidebar-action="flashcards">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#128218;</span>
+            <span class="sidebarActivityName">Flashcards</span>
+            <span class="sidebarActivityHint">Review difficult verbs more often</span>
+          </button>
+          <a class="sidebarActivityBtn" href="https://flash-match.vercel.app/" target="_blank" rel="noopener noreferrer">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#127183;</span>
+            <span class="sidebarActivityName">Flash Match</span>
+            <span class="sidebarActivityHint">Match Spanish words and meanings</span>
+          </a>
+          <a class="sidebarActivityBtn" href="https://spanish-number-gym.vercel.app/" target="_blank" rel="noopener noreferrer">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#128290;</span>
+            <span class="sidebarActivityName">Spanish Number Gym</span>
+            <span class="sidebarActivityHint">Practise Spanish numbers</span>
+          </a>
+          <button class="sidebarActivityBtn" type="button" data-sidebar-action="recall">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#127919;</span>
+            <span class="sidebarActivityName">Recall game</span>
+            <span class="sidebarActivityHint">Recall Spanish from English clues</span>
+          </button>
+          <button class="sidebarActivityBtn" type="button" data-sidebar-action="browse">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#128269;</span>
+            <span class="sidebarActivityName">Browse verbs</span>
+            <span class="sidebarActivityHint">Jump to search and filters</span>
+          </button>
+          <button class="sidebarActivityBtn" type="button" data-sidebar-action="leaderboard">
+            <span class="sidebarActivityIcon" aria-hidden="true">&#127942;</span>
+            <span class="sidebarActivityName">Leaderboards</span>
+            <span class="sidebarActivityHint">View scores and filter results</span>
+          </button>
+        </nav>
+        <details class="sidebarScreenGuide" open>
+          <summary>How this screen works</summary>
+          <div class="sidebarScreenGuideBody">
+            <div class="sidebarScreenGuideRow"><strong>Left</strong><span>Find a verb, filter the list, and choose which tenses are visible.</span></div>
+            <div class="sidebarScreenGuideRow"><strong>Centre</strong><span>Read forms and notes, or select a conjugation cell for guidance.</span></div>
+            <div class="sidebarScreenGuideRow"><strong>Right</strong><span>Start activities here. The Tense Coach below follows the cell you select.</span></div>
+          </div>
+        </details>
+      </div>
+    </details>
     <div id="tenseHelper" class="tenseHelper"></div>
   </aside>
 </div>
@@ -3018,9 +3177,12 @@
 </div>
 
 <div id="practiceOverlay" class="practiceOverlay" hidden>
-  <div id="practiceModal" class="practiceModal" role="dialog" aria-modal="true" aria-labelledby="practiceModalTitle"></div>
+  <div id="practiceModal" class="practiceModal" role="dialog" aria-modal="true" aria-labelledby="practiceModalTitle" tabindex="-1"></div>
 </div>
 
+<script src="shared-normalization.js?v=enye-safe-1"></script>
+<script src="interactive_verbs_api_client.js?v=signed-attempts-1"></script>
+<script src="flashcard-scheduler.js?v=module-1"></script>
 <script src="verbs-data.js?v=pattern-category-qc-2"></script>
 <script src="supplemental-verbs.js?v=gustar-e55-1"></script>
 <script type="text/plain" id="legacy-inline-script">
@@ -3834,6 +3996,6 @@ window.addEventListener("resize", () => {
 <script src="core_notes_overrides.js"></script>
 <script src="core_notes_manual_fixes.js"></script>
 <script src="practice-challenges.js?v=paper-workbook-qc-1"></script>
-<script src="interactive_verbs_app.js?v=caret-end-1"></script>
+<script src="interactive_verbs_app.js?v=signed-attempts-1"></script>
 </body>
 </html>

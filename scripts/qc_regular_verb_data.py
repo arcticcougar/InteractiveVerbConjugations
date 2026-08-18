@@ -24,8 +24,9 @@ def load_generator_helpers():
 
 
 def normalize(value: str | None) -> str:
-    text = unicodedata.normalize("NFD", (value or "").lower())
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+    protected = (value or "").lower().replace("ñ", "__enye__")
+    text = unicodedata.normalize("NFD", protected)
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Mn").replace("__enye__", "ñ")
 
 
 def is_plain_regular(notes: list[str]) -> bool:

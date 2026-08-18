@@ -4,22 +4,73 @@ const fs = require("fs");
 const path = require("path");
 const { createHash, randomUUID } = require("crypto");
 const learnerAccounts = require("./learner-accounts");
+const IVC_TEXT = require("../shared-normalization");
+const { json, badRequest, methodNotAllowed, readJsonBody, sendError } = require("./http-utils");
+const { issueAttemptToken, verifyAttemptToken } = require("./auth-tokens");
+const immutableAttempts = require("./blob-attempt-store");
 
 const SCORE_VERSION = "infinitive-game-v3";
 const SET_COUNT = 5;
 const FULL_SET_NUMBER = 0;
-const MAX_DURATION_MS = 4 * 60 * 60 * 1000;
 const MAX_BLOB_ATTEMPTS_PER_BOARD = 1000;
 const MAX_LEADERBOARD_ENTRIES = 20;
 const VALID_LISTS = new Set(["essential55", "core501"]);
 const ESSENTIAL_55_VERB_KEYS = new Set([
-  "acabar", "andar", "aprender", "caer", "caerse", "cantar", "comenzar", "comer",
-  "comprar", "conducir", "conocer", "construir", "contar", "creer", "dar", "deber",
-  "decir", "dormir", "entrar", "escribir", "estar", "estudiar", "gustar", "haber",
-  "hablar", "hacer", "ir", "irse", "leer", "llamar", "llamarse", "llevar", "mirar",
-  "mirarse", "oir", "pagar", "pensar", "perder", "poder", "poner", "ponerse",
-  "quedarse", "querer", "saber", "salir", "sentir", "sentirse", "ser", "tener",
-  "tomar", "traer", "venir", "ver", "vivir", "volver"
+  "acabar",
+  "andar",
+  "aprender",
+  "caer",
+  "caerse",
+  "cantar",
+  "comenzar",
+  "comer",
+  "comprar",
+  "conducir",
+  "conocer",
+  "construir",
+  "contar",
+  "creer",
+  "dar",
+  "deber",
+  "decir",
+  "dormir",
+  "entrar",
+  "escribir",
+  "estar",
+  "estudiar",
+  "gustar",
+  "haber",
+  "hablar",
+  "hacer",
+  "ir",
+  "irse",
+  "leer",
+  "llamar",
+  "llamarse",
+  "llevar",
+  "mirar",
+  "mirarse",
+  "oir",
+  "pagar",
+  "pensar",
+  "perder",
+  "poder",
+  "poner",
+  "ponerse",
+  "quedarse",
+  "querer",
+  "saber",
+  "salir",
+  "sentir",
+  "sentirse",
+  "ser",
+  "tener",
+  "tomar",
+  "traer",
+  "venir",
+  "ver",
+  "vivir",
+  "volver"
 ]);
 const MEANING_FALLBACKS = {
   haber: "to have (auxiliary); there is / there are"
@@ -27,33 +78,17 @@ const MEANING_FALLBACKS = {
 
 let DATA_CACHE = null;
 let POOL = null;
-let SCHEMA_READY = false;
-
-function json(res, status, payload) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(payload));
-}
 
 function cleanText(input) {
-  return String(input || "").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+  return IVC_TEXT.cleanText(input);
 }
 
 function normalize(value) {
-  return cleanText(value)
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "");
+  return IVC_TEXT.normalizeSearchText(value);
 }
 
 function normalizeAnswer(value) {
-  return cleanText(value)
-    .toLocaleLowerCase("es-ES")
-    .replace(/\u00f1/g, "__enye__")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/__enye__/g, "\u00f1")
-    .replace(/[^a-z\u00f10-9]/g, "");
+  return IVC_TEXT.normalizeAnswerToken(value);
 }
 
 function sanitizePlayerName(name) {
@@ -65,7 +100,9 @@ function sanitizePlayerName(name) {
 }
 
 function sanitizeAttemptId(value) {
-  const cleaned = String(value || "").replace(/[^\w:-]/g, "").slice(0, 80);
+  const cleaned = String(value || "")
+    .replace(/[^\w:-]/g, "")
+    .slice(0, 80);
   return cleaned || randomUUID();
 }
 
@@ -83,15 +120,12 @@ function getData() {
   const dataPath = path.join(process.cwd(), "verbs-data.json");
   const supplementalPath = path.join(process.cwd(), "supplemental-verbs.js");
   const rows = JSON.parse(fs.readFileSync(dataPath, "utf8"));
-  const supplemental = fs.existsSync(supplementalPath)
-    ? require(supplementalPath)
-    : [];
+  const supplemental = fs.existsSync(supplementalPath) ? require(supplementalPath) : [];
   const rowNames = new Set(rows.map(initialInfinitiveKey));
-  const supplementalRows = (Array.isArray(supplemental) ? supplemental : [])
-    .filter(verb => {
-      const key = initialInfinitiveKey(verb);
-      return key && !rowNames.has(key);
-    });
+  const supplementalRows = (Array.isArray(supplemental) ? supplemental : []).filter(verb => {
+    const key = initialInfinitiveKey(verb);
+    return key && !rowNames.has(key);
+  });
   DATA_CACHE = rows.concat(supplementalRows);
   return DATA_CACHE;
 }
@@ -123,17 +157,19 @@ function getInfinitiveGamePool(listId) {
 
 function hashStringSeed(value) {
   let hash = 2166136261;
-  String(value || "").split("").forEach(char => {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 16777619);
-  });
+  String(value || "")
+    .split("")
+    .forEach(char => {
+      hash ^= char.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
+    });
   return hash >>> 0;
 }
 
 function seededRandom(seed) {
   let t = seed >>> 0;
   return () => {
-    t += 0x6D2B79F5;
+    t += 0x6d2b79f5;
     let r = Math.imul(t ^ (t >>> 15), 1 | t);
     r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
     return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
@@ -174,14 +210,14 @@ function getInfinitiveGameSet(listId, setNumber) {
 
 function normalizeListId(value) {
   const listId = cleanText(value);
-  if (!VALID_LISTS.has(listId)) throw new Error("Choose Essential 55 or Full 501.");
+  if (!VALID_LISTS.has(listId)) throw badRequest("Choose Essential 55 or Full 501.");
   return listId;
 }
 
 function normalizeSetNumber(value) {
   if (String(value) === "0" || String(value).toLowerCase() === "full") return FULL_SET_NUMBER;
   const n = Math.round(Number(value) || 0);
-  if (n < 1 || n > SET_COUNT) throw new Error("Choose a set from 1 to 5, or the full list.");
+  if (n < 1 || n > SET_COUNT) throw badRequest("Choose a set from 1 to 5, or the full list.");
   return n;
 }
 
@@ -193,7 +229,7 @@ function summarizeAttempt(body) {
   const listId = normalizeListId(body.listId);
   const setNumber = normalizeSetNumber(body.setNumber);
   const expectedSet = getInfinitiveGameSet(listId, setNumber);
-  if (!expectedSet.length) throw new Error("No verbs are available for that game set.");
+  if (!expectedSet.length) throw badRequest("No verbs are available for that game set.");
   const answers = Array.isArray(body.answers) ? body.answers : [];
   const answersByIndex = new Map();
   answers.forEach((answer, idx) => {
@@ -302,27 +338,12 @@ async function readBlobLeaderboard(leaderboardKey) {
   }
 }
 
-async function writeBlobLeaderboard(pathname, doc) {
-  const { put } = require("@vercel/blob");
-  return await put(pathname, JSON.stringify(doc), {
-    access: "private",
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 60
-  });
-}
-
 function compareAttempts(a, b) {
   const scoreDiff = (Number(b.score) || 0) - (Number(a.score) || 0);
   if (scoreDiff) return scoreDiff;
   const completedDiff = Number(!!b.completed) - Number(!!a.completed);
   if (completedDiff) return completedDiff;
-  const helpedVerbDiff = (Number(a.helpedVerbCount) || 0) - (Number(b.helpedVerbCount) || 0);
-  if (helpedVerbDiff) return helpedVerbDiff;
-  const hintDiff = (Number(a.hintCount) || 0) - (Number(b.hintCount) || 0);
-  if (hintDiff) return hintDiff;
-  const wrongDiff = (Number(a.wrongCount) || 0) - (Number(b.wrongCount) || 0);
-  if (wrongDiff) return wrongDiff;
+  // Hint and mistake counters are informative only because they originate in the browser.
   const durationDiff = (Number(a.durationMs) || 0) - (Number(b.durationMs) || 0);
   if (durationDiff) return durationDiff;
   const submittedDiff = (Date.parse(a.submittedAt || "") || 0) - (Date.parse(b.submittedAt || "") || 0);
@@ -338,9 +359,6 @@ function rankedLeaderboardFromAttempts(leaderboardKey, attempts, attemptId = "")
     const key = [
       Number(attempt.score) || 0,
       attempt.completed ? 1 : 0,
-      Number(attempt.helpedVerbCount) || 0,
-      Number(attempt.hintCount) || 0,
-      Number(attempt.wrongCount) || 0,
       Number(attempt.durationMs) || 0,
       Date.parse(attempt.submittedAt || "") || 0,
       String(attempt.attemptId || "")
@@ -355,7 +373,6 @@ function rankedLeaderboardFromAttempts(leaderboardKey, attempts, attemptId = "")
     .filter(attempt => attempt.rank <= MAX_LEADERBOARD_ENTRIES || attempt.attemptId === attemptId)
     .map(attempt => ({
       rank: attempt.rank,
-      attemptId: attempt.attemptId || "",
       playerName: attempt.playerName || "",
       listId: attempt.listId || "",
       setNumber: Number(attempt.setNumber) || 0,
@@ -385,19 +402,18 @@ function rankedLeaderboardFromAttempts(leaderboardKey, attempts, attemptId = "")
 
 async function getBlobLeaderboard(leaderboardKey, attemptId = "") {
   const { doc } = await readBlobLeaderboard(leaderboardKey);
-  return rankedLeaderboardFromAttempts(leaderboardKey, doc.attempts, attemptId);
+  const immutable = await immutableAttempts.readBoardAttempts(
+    "infinitive",
+    leaderboardKey,
+    MAX_BLOB_ATTEMPTS_PER_BOARD
+  );
+  const attempts = [...new Map([...doc.attempts, ...immutable].map(attempt => [attempt.attemptId, attempt])).values()];
+  return rankedLeaderboardFromAttempts(leaderboardKey, attempts, attemptId);
 }
 
 async function saveBlobScore(storedAttempt, leaderboardKey) {
-  const { pathname, doc } = await readBlobLeaderboard(leaderboardKey);
-  const existingIdx = doc.attempts.findIndex(item => item.attemptId === storedAttempt.attemptId);
-  if (existingIdx >= 0) doc.attempts[existingIdx] = storedAttempt;
-  else doc.attempts.push(storedAttempt);
-  doc.attempts = doc.attempts
-    .sort(compareAttempts)
-    .slice(0, MAX_BLOB_ATTEMPTS_PER_BOARD);
-  await writeBlobLeaderboard(pathname, doc);
-  return rankedLeaderboardFromAttempts(leaderboardKey, doc.attempts, storedAttempt.attemptId);
+  await immutableAttempts.appendAttempt("infinitive", leaderboardKey, storedAttempt);
+  return await getBlobLeaderboard(leaderboardKey, storedAttempt.attemptId);
 }
 
 function getPool() {
@@ -414,60 +430,9 @@ function getPool() {
   return POOL;
 }
 
-async function ensureSchema(pool) {
-  if (SCHEMA_READY) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS infinitive_game_scores (
-      id BIGSERIAL PRIMARY KEY,
-      attempt_id TEXT NOT NULL UNIQUE,
-      leaderboard_key TEXT NOT NULL,
-      player_name TEXT NOT NULL,
-      list_id TEXT NOT NULL,
-      set_number INTEGER NOT NULL,
-      verb_keys JSONB NOT NULL,
-      verb_labels JSONB NOT NULL,
-      score INTEGER NOT NULL,
-      total INTEGER NOT NULL,
-      percent INTEGER NOT NULL,
-      completed BOOLEAN NOT NULL,
-      shape_revealed BOOLEAN NOT NULL DEFAULT FALSE,
-      helped_verb_count INTEGER NOT NULL DEFAULT 0,
-      shape_reveal_count INTEGER NOT NULL DEFAULT 0,
-      first_letter_count INTEGER NOT NULL DEFAULT 0,
-      clue_count INTEGER NOT NULL DEFAULT 0,
-      hint_count INTEGER NOT NULL DEFAULT 0,
-      wrong_count INTEGER NOT NULL,
-      duration_ms INTEGER NOT NULL,
-      started_at TIMESTAMPTZ,
-      submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      app_version TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_infinitive_game_scores_board
-      ON infinitive_game_scores (leaderboard_key, score DESC, completed DESC, helped_verb_count ASC, hint_count ASC, wrong_count ASC, duration_ms ASC, submitted_at ASC);
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS shape_revealed BOOLEAN NOT NULL DEFAULT FALSE;
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS helped_verb_count INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS shape_reveal_count INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS first_letter_count INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS clue_count INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE infinitive_game_scores ADD COLUMN IF NOT EXISTS hint_count INTEGER NOT NULL DEFAULT 0;
-  `);
-  SCHEMA_READY = true;
-}
-
-function normalizeDurationMs(value) {
-  const n = Math.round(Number(value) || 0);
-  return Math.max(0, Math.min(n, MAX_DURATION_MS));
-}
-
-function normalizeTimestamp(value) {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
-
 function mapPostgresRow(row, attemptId = "") {
   return {
     rank: Number(row.rank) || 0,
-    attemptId: row.attempt_id,
     playerName: row.player_name,
     listId: row.list_id,
     setNumber: Number(row.set_number) || 0,
@@ -489,7 +454,8 @@ function mapPostgresRow(row, attemptId = "") {
 }
 
 async function getPostgresLeaderboard(pool, leaderboardKey, attemptId = "") {
-  const rowsResult = await pool.query(`
+  const rowsResult = await pool.query(
+    `
     WITH ranked AS (
       SELECT
         attempt_id,
@@ -510,7 +476,7 @@ async function getPostgresLeaderboard(pool, leaderboardKey, attemptId = "") {
         duration_ms,
         submitted_at,
         RANK() OVER (
-          ORDER BY score DESC, completed DESC, helped_verb_count ASC, hint_count ASC, wrong_count ASC, duration_ms ASC, submitted_at ASC, id ASC
+          ORDER BY score DESC, completed DESC, duration_ms ASC, submitted_at ASC, id ASC
         ) AS rank
       FROM infinitive_game_scores
       WHERE leaderboard_key = $1
@@ -519,7 +485,9 @@ async function getPostgresLeaderboard(pool, leaderboardKey, attemptId = "") {
     FROM ranked
     WHERE rank <= $3 OR attempt_id = $2
     ORDER BY rank ASC, submitted_at ASC
-  `, [leaderboardKey, attemptId, MAX_LEADERBOARD_ENTRIES]);
+  `,
+    [leaderboardKey, attemptId, MAX_LEADERBOARD_ENTRIES]
+  );
   const countResult = await pool.query(
     "SELECT COUNT(*)::int AS count FROM infinitive_game_scores WHERE leaderboard_key = $1",
     [leaderboardKey]
@@ -535,12 +503,7 @@ async function getPostgresLeaderboard(pool, leaderboardKey, attemptId = "") {
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  if (typeof req.body === "string" && req.body.trim()) return JSON.parse(req.body);
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
+  return await readJsonBody(req);
 }
 
 async function handleGet(req, res) {
@@ -550,21 +513,30 @@ async function handleGet(req, res) {
   const attemptId = sanitizeAttemptId(url.searchParams.get("attemptId") || "");
   const leaderboardKey = buildLeaderboardKey(listId, setNumber);
 
-  if (hasBlobStore()) {
-    const leaderboard = await getBlobLeaderboard(leaderboardKey, attemptId);
-    return json(res, 200, { ok: true, configured: true, storage: "blob", leaderboard });
-  }
   const pool = getPool();
-  if (!pool) {
+  if (pool) {
+    const leaderboard = await getPostgresLeaderboard(pool, leaderboardKey, attemptId);
     return json(res, 200, {
       ok: true,
-      configured: false,
-      message: "Online scores need Vercel Blob or Postgres storage configured."
+      configured: true,
+      storage: "postgres",
+      leaderboard
     });
   }
-  await ensureSchema(pool);
-  const leaderboard = await getPostgresLeaderboard(pool, leaderboardKey, attemptId);
-  return json(res, 200, { ok: true, configured: true, storage: "postgres", leaderboard });
+  if (hasBlobStore()) {
+    const leaderboard = await getBlobLeaderboard(leaderboardKey, attemptId);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "blob",
+      leaderboard
+    });
+  }
+  return json(res, 200, {
+    ok: true,
+    configured: false,
+    message: "Online scores need Vercel Blob or Postgres storage configured."
+  });
 }
 
 function buildStoredAttempt({ attemptId, playerName, scored, durationMs, startedAt, submittedAt }) {
@@ -596,45 +568,44 @@ function buildStoredAttempt({ attemptId, playerName, scored, durationMs, started
 async function handlePost(req, res) {
   const body = await readBody(req);
   const playerName = sanitizePlayerName(body.playerName);
-  if (!playerName) throw new Error("Player name is required.");
+  if (!playerName) throw badRequest("Player name is required.");
 
-  const auth = await learnerAccounts.authenticateLearner({
-    playerName,
-    passcode: body.passcode
-  }, { create: true });
+  const auth = await learnerAccounts.authenticateLearner(
+    {
+      playerName,
+      passcode: body.passcode,
+      sessionToken: body.sessionToken
+    },
+    { create: true, request: req }
+  );
   if (!auth.ok) return json(res, auth.status, auth.payload);
 
-  const scored = summarizeAttempt(body);
-  const attemptId = sanitizeAttemptId(body.attemptId);
-  const durationMs = normalizeDurationMs(body.durationMs);
-  const startedAt = normalizeTimestamp(body.startedAt);
-  const submittedAt = normalizeTimestamp(body.submittedAt) || new Date().toISOString();
-
-  if (hasBlobStore()) {
-    const storedAttempt = buildStoredAttempt({ attemptId, playerName, scored, durationMs, startedAt, submittedAt });
-    const leaderboard = await saveBlobScore(storedAttempt, scored.leaderboardKey);
+  if (cleanText(body.action || "").toLowerCase() === "start") {
+    const listId = normalizeListId(body.listId);
+    const setNumber = normalizeSetNumber(body.setNumber);
+    const leaderboardKey = buildLeaderboardKey(listId, setNumber);
     return json(res, 200, {
       ok: true,
       configured: true,
-      storage: "blob",
-      scored,
       account: learnerAccounts.accountPayload(auth),
-      leaderboard
+      attempt: issueAttemptToken(auth, {
+        kind: "infinitive",
+        scope: leaderboardKey
+      })
     });
   }
+
+  const scored = summarizeAttempt(body);
+  const timing = verifyAttemptToken(body.attemptToken, auth, {
+    kind: "infinitive",
+    scope: scored.leaderboardKey
+  });
+  const { attemptId, durationMs, startedAt, submittedAt } = timing;
 
   const pool = getPool();
-  if (!pool) {
-    return json(res, 200, {
-      ok: true,
-      configured: false,
-      message: "Online scores need Vercel Blob or Postgres storage configured.",
-      scored
-    });
-  }
-
-  await ensureSchema(pool);
-  await pool.query(`
+  if (pool) {
+    await pool.query(
+      `
     INSERT INTO infinitive_game_scores (
       attempt_id,
       leaderboard_key,
@@ -662,52 +633,88 @@ async function handlePost(req, res) {
       $1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
     )
     ON CONFLICT (attempt_id) DO NOTHING
-  `, [
-    attemptId,
-    scored.leaderboardKey,
-    playerName,
-    scored.listId,
-    scored.setNumber,
-    JSON.stringify(scored.verbKeys),
-    JSON.stringify(scored.verbLabels),
-    scored.score,
-    scored.total,
-    scored.percent,
-    scored.completed,
-    scored.shapeRevealed,
-    scored.helpedVerbCount,
-    scored.shapeRevealCount,
-    scored.firstLetterCount,
-    scored.clueCount,
-    scored.hintCount,
-    scored.wrongCount,
-    durationMs,
-    startedAt,
-    submittedAt,
-    SCORE_VERSION
-  ]);
+  `,
+      [
+        attemptId,
+        scored.leaderboardKey,
+        playerName,
+        scored.listId,
+        scored.setNumber,
+        JSON.stringify(scored.verbKeys),
+        JSON.stringify(scored.verbLabels),
+        scored.score,
+        scored.total,
+        scored.percent,
+        scored.completed,
+        scored.shapeRevealed,
+        scored.helpedVerbCount,
+        scored.shapeRevealCount,
+        scored.firstLetterCount,
+        scored.clueCount,
+        scored.hintCount,
+        scored.wrongCount,
+        durationMs,
+        startedAt,
+        submittedAt,
+        SCORE_VERSION
+      ]
+    );
 
-  const leaderboard = await getPostgresLeaderboard(pool, scored.leaderboardKey, attemptId);
+    const leaderboard = await getPostgresLeaderboard(pool, scored.leaderboardKey, attemptId);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "postgres",
+      scored,
+      account: learnerAccounts.accountPayload(auth),
+      leaderboard
+    });
+  }
+
+  if (hasBlobStore()) {
+    const storedAttempt = buildStoredAttempt({
+      attemptId,
+      playerName,
+      scored,
+      durationMs,
+      startedAt,
+      submittedAt
+    });
+    const leaderboard = await saveBlobScore(storedAttempt, scored.leaderboardKey);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "blob",
+      scored,
+      account: learnerAccounts.accountPayload(auth),
+      leaderboard
+    });
+  }
+
   return json(res, 200, {
     ok: true,
-    configured: true,
-    storage: "postgres",
-    scored,
-    account: learnerAccounts.accountPayload(auth),
-    leaderboard
+    configured: false,
+    message: "Online scores need Vercel Blob or Postgres storage configured.",
+    scored
   });
 }
 
 module.exports = async function handler(req, res) {
   try {
+    if (req.method === "OPTIONS") {
+      res.statusCode = 204;
+      return res.end();
+    }
     if (req.method === "GET") return await handleGet(req, res);
     if (req.method === "POST") return await handlePost(req, res);
-    res.setHeader("Allow", "GET, POST");
-    return json(res, 405, { ok: false, message: "Method not allowed." });
+    return methodNotAllowed(res, ["GET", "POST"]);
   } catch (err) {
-    return json(res, 400, {
-      ok: false,
-      message: err?.message || "Infinitive game score request failed."
-    });
+    return sendError(res, err, "Infinitive game score request failed.");
   }
+};
+
+module.exports._test = {
+  compareAttempts,
+  getInfinitiveGameSet,
+  summarizeAttempt
 };

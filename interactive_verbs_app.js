@@ -4,10 +4,11 @@ const STATE_KEY = "ivc_state_v1";
 const PRACTICE_PLAYER_KEY = "ivc_practice_player_v1";
 const FLASHCARD_STORAGE_KEY = "ivc_flashcards_v1";
 const FLASHCARD_PASSCODE_SESSION_PREFIX = "ivc_flashcard_passcode_v1:";
+const FLASHCARD_SESSION_TOKEN_PREFIX = "ivc_flashcard_session_v1:";
 const BACKUP_VERSION = 1;
 
 function initialInfinitiveKey(verb) {
-  return String(verb?.infinitive || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return window.IVC_TEXT.normalizeSearchText(verb?.infinitive || "");
 }
 
 const BASE_SOURCE_DATA = window.VERB_DATA || [];
@@ -2092,11 +2093,12 @@ let GLOBAL_FORM_FLOORS = null;
 let GLOBAL_HEADER_FLOORS = null;
 let CLICK_TIMER = null;
 let ACTIVE_HELP_CONTEXT = null;
-let COACH_SHOW_HELP = true;
+let COACH_SHOW_HELP = false;
 let FILTER_DROPDOWNS = [];
 const GROUP_CYCLE_ORDER = ["regular-ar", "regular-er", "regular-ir", "irregular", "other"];
 let MAIN_CARD_RESIZE_OBSERVER = null;
 let SIDEBAR_SYNC_RAF = 0;
+let PRACTICE_PREVIOUS_FOCUS = null;
 let PRACTICE_STATE = {
   selectedKeys: [...PRACTICE_DEFAULT_TENSE_KEYS],
   verbKey: "",
@@ -2121,6 +2123,7 @@ let PRACTICE_STATE = {
   onlineScoreMessage: "",
   onlineLeaderboard: null,
   onlineAttemptId: "",
+  onlineAttemptToken: "",
   leaderboardStatus: "idle",
   leaderboardMessage: "",
   leaderboardData: null,
@@ -2140,6 +2143,7 @@ let PRACTICE_STATE = {
   flashcardAccount: {
     playerName: "",
     passcode: "",
+    sessionToken: "",
     authenticated: false,
     status: "idle",
     message: "",
@@ -2200,7 +2204,7 @@ SPANISH_CHAR_SHORTCUTS_NUMPAD.Numpad9.char = "\u00a1";
 SPANISH_CHAR_SHORTCUTS_NUMPAD.Numpad0.char = "\u00d1";
 
 function normalize(s) {
-  return (s || "").toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  return window.IVC_TEXT.normalizeSearchText(s);
 }
 
 function normalizeForMatch(s) {
@@ -2638,8 +2642,8 @@ function renderTenseHelper(context) {
 
   const topRow = `
     <div class="helperTopRow">
-      <div class="helperEyebrow">Tense Coach</div>
-      <button type="button" class="close" id="coachToggleHelp">${COACH_SHOW_HELP ? "Back" : "Help"}</button>
+      <div class="helperEyebrow">${COACH_SHOW_HELP ? "App guide" : "Tense Coach"}</div>
+      <button type="button" class="close" id="coachToggleHelp">${COACH_SHOW_HELP ? "Tense coach" : "Full guide"}</button>
     </div>
   `;
   const bindHelpToggle = () => {
@@ -2655,7 +2659,7 @@ function renderTenseHelper(context) {
     host.innerHTML = `
       ${topRow}
       <div class="helperTitle">How to use this trainer</div>
-      <div class="helperMeta">Use weekly practice for scored testing, and use the main table for reference, patterns, and tense guidance.</div>
+      <div class="helperMeta">Use the activity buttons above to choose a mode, and use the main table for reference, patterns, and tense guidance.</div>
       <div class="helperCue">Select a conjugation cell to resume tense guidance.</div>
       <div class="helperPanel">
         <div class="helperSectionTitle">Core workflow</div>
@@ -2664,7 +2668,7 @@ function renderTenseHelper(context) {
           <li>Choose a player, press Start, then fill the selected forms.</li>
           <li>Double-space, Enter, or Tab moves through practice answer boxes.</li>
           <li>Submit scores the attempt and adds it to the matching online leaderboard group.</li>
-          <li>Use the trophy button to view the combined leaderboard and filter it by player, verbs, tenses, or challenge week.</li>
+          <li>Open Leaderboards above to view scores and filter them by player, verbs, tenses, or challenge week.</li>
           <li>Use the main verb table to inspect forms, irregular highlights, and tense guidance.</li>
         </ul>
       </div>
@@ -4294,10 +4298,12 @@ function renderDetail(verbKey) {
         <div class="big verbIdentityRow">
           <span>${escapeHtml(verb.infinitive)}</span>
           <span class="pill">#${getDisplayVerbNumber(verb)}</span>
-          <button type="button" class="practiceLaunchBtn" data-practice-launch="${verb._key}" aria-label="Start conjugation practice">&#127918;</button>
-          <button type="button" class="practiceLaunchBtn infinitiveGameLaunchBtn" data-infinitive-game-launch aria-label="Start infinitive recall">&#127919;</button>
-          <button type="button" class="practiceLaunchBtn flashcardLaunchBtn" data-flashcard-launch aria-label="Start adaptive flashcards">&#128218;</button>
-          <button type="button" class="practiceLaunchBtn leaderboardLaunchBtn" data-leaderboard-launch="${verb._key}" aria-label="View leaderboard">&#127942;</button>
+          <button type="button" class="practiceLaunchBtn" data-detail-action="practice" aria-label="Start conjugation practice">&#127918;</button>
+          <button type="button" class="practiceLaunchBtn" data-detail-action="recall" aria-label="Start infinitive recall">&#127919;</button>
+          <button type="button" class="practiceLaunchBtn" data-detail-action="flashcards" aria-label="Start adaptive flashcards">&#128218;</button>
+          <a class="practiceLaunchBtn" href="https://flash-match.vercel.app/" target="_blank" rel="noopener noreferrer" aria-label="Open Flash Match" title="Flash Match">&#127183;</a>
+          <a class="practiceLaunchBtn" href="https://spanish-number-gym.vercel.app/" target="_blank" rel="noopener noreferrer" aria-label="Open Spanish Number Gym" title="Spanish Number Gym">&#128290;</a>
+          <button type="button" class="practiceLaunchBtn" data-detail-action="leaderboard" aria-label="View leaderboard">&#127942;</button>
         </div>
         <div class="meaning">${escapeHtml(meaningInfo.meaning || "")}</div>
       </div>
@@ -4388,7 +4394,7 @@ function renderDetail(verbKey) {
   }
   bindCellInteractions(detail, verb);
   bindSectionHeaderInteractions(detail, verb);
-  bindPracticeLaunch(detail);
+  bindDetailActivityLaunch(detail);
   setTimeout(() => runAutoWidths(detail), 0);
   setTimeout(() => runAutoWidths(detail), 120);
   queueSidebarSync();
@@ -4779,6 +4785,7 @@ function isPracticeOverlayOpen() {
 function showPracticeModal(title, meta, bodyHtml, options = {}) {
   const { overlay, modal } = practiceOverlayEls();
   if (!overlay || !modal) return;
+  if (overlay.hidden) PRACTICE_PREVIOUS_FOCUS = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   PRACTICE_STATE.modalLocked = !!options.locked;
   modal.innerHTML = `
     <div class="practiceModalHead">
@@ -4792,6 +4799,12 @@ function showPracticeModal(title, meta, bodyHtml, options = {}) {
   `;
   overlay.hidden = false;
   bindPracticeModalInteractions();
+  setTimeout(() => {
+    const focusTarget = modal.querySelector("[autofocus]") ||
+      modal.querySelector("button, input, select, textarea, [tabindex]:not([tabindex='-1'])") ||
+      modal;
+    focusTarget.focus();
+  }, 0);
 }
 
 function hidePracticeModal() {
@@ -4800,6 +4813,44 @@ function hidePracticeModal() {
   PRACTICE_STATE.modalLocked = false;
   overlay.hidden = true;
   modal.innerHTML = "";
+  if (PRACTICE_PREVIOUS_FOCUS?.isConnected) PRACTICE_PREVIOUS_FOCUS.focus();
+  PRACTICE_PREVIOUS_FOCUS = null;
+}
+
+function focusVerbBrowser() {
+  hidePracticeModal();
+  const search = document.getElementById("q");
+  const listCard = search?.closest(".listCard");
+  listCard?.scrollIntoView({ behavior: "smooth", block: "start" });
+  setTimeout(() => {
+    search?.focus();
+    search?.select();
+  }, 150);
+}
+
+function handleSidebarAction(action) {
+  const selectedAction = String(action || "");
+  if (selectedAction === "weekly") {
+    openWeeklyCourseIntro();
+  } else if (selectedAction === "practice") {
+    resetPracticeChallengeWeekDefault();
+    renderPracticeSetup(CURRENT_VERB_KEY, { useCurrentChallengeDefault: true });
+  } else if (selectedAction === "flashcards") {
+    renderFlashcardSetup();
+  } else if (selectedAction === "recall") {
+    renderInfinitiveGameSetup();
+  } else if (selectedAction === "leaderboard") {
+    PRACTICE_STATE.verbKey = CURRENT_VERB_KEY;
+    viewCombinedLeaderboard(PRACTICE_STATE.combinedLeaderboardFilters);
+  } else if (selectedAction === "browse") {
+    focusVerbBrowser();
+  }
+}
+
+function bindSidebarNavigation() {
+  document.querySelectorAll("[data-sidebar-action]").forEach(button => {
+    button.addEventListener("click", () => handleSidebarAction(button.dataset.sidebarAction));
+  });
 }
 
 function hasPracticeAnswerKey(verb) {
@@ -4925,6 +4976,54 @@ function flashcardAccountSessionKey(playerName) {
   return key ? `${FLASHCARD_PASSCODE_SESSION_PREFIX}${key}` : "";
 }
 
+function flashcardSessionTokenKey(playerName) {
+  const key = flashcardProfileKey(playerName);
+  return key ? `${FLASHCARD_SESSION_TOKEN_PREFIX}${key}` : "";
+}
+
+function loadLearnerSessionToken(playerName) {
+  const storageKey = flashcardSessionTokenKey(playerName);
+  if (!storageKey) return "";
+  try {
+    return String(sessionStorage.getItem(storageKey) || "");
+  } catch {
+    return "";
+  }
+}
+
+function saveLearnerSessionToken(playerName, token) {
+  const storageKey = flashcardSessionTokenKey(playerName);
+  const cleaned = String(token || "");
+  if (!storageKey || !cleaned) return cleaned;
+  try {
+    sessionStorage.setItem(storageKey, cleaned);
+    const legacyPasscodeKey = flashcardAccountSessionKey(playerName);
+    if (legacyPasscodeKey) sessionStorage.removeItem(legacyPasscodeKey);
+  } catch {
+    // The in-memory account still keeps the current session usable.
+  }
+  return cleaned;
+}
+
+function learnerCredentials(playerName, passcode = "") {
+  const account = getFlashcardAccountFor(playerName);
+  const sessionToken = String(account?.sessionToken || loadLearnerSessionToken(playerName) || "");
+  return sessionToken
+    ? { playerName, sessionToken }
+    : { playerName, passcode: sanitizeFlashcardPasscode(passcode || account?.passcode || loadFlashcardPasscode(playerName)) };
+}
+
+function hasLearnerCredentials(playerName, passcode = "") {
+  const credentials = learnerCredentials(playerName, passcode);
+  return !!credentials.sessionToken || sanitizeFlashcardPasscode(passcode || credentials.passcode).length >= 4;
+}
+
+function captureLearnerSession(playerName, accountPayload) {
+  const sessionToken = saveLearnerSessionToken(playerName, accountPayload?.sessionToken || "");
+  if (sessionToken) setFlashcardAccountStatus(PRACTICE_STATE.flashcardAccount?.status || "synced", PRACTICE_STATE.flashcardAccount?.message || "", { sessionToken });
+  return sessionToken;
+}
+
 function loadFlashcardPasscode(playerName) {
   const storageKey = flashcardAccountSessionKey(playerName);
   if (!storageKey) return "";
@@ -4935,27 +5034,17 @@ function loadFlashcardPasscode(playerName) {
   }
 }
 
-function saveFlashcardPasscode(playerName, passcode) {
-  const storageKey = flashcardAccountSessionKey(playerName);
-  const cleaned = sanitizeFlashcardPasscode(passcode);
-  if (!storageKey || !cleaned) return cleaned;
-  try {
-    sessionStorage.setItem(storageKey, cleaned);
-  } catch {
-    // Session storage is just a convenience, not required.
-  }
-  return cleaned;
-}
-
 function getFlashcardPasscodeFromModal() {
   return sanitizeFlashcardPasscode(document.querySelector("#practiceModal [data-flashcard-passcode]")?.value || "");
 }
 
 function clearFlashcardPasscode(playerName) {
   const storageKey = flashcardAccountSessionKey(playerName);
-  if (!storageKey) return;
+  const sessionTokenKey = flashcardSessionTokenKey(playerName);
+  if (!storageKey && !sessionTokenKey) return;
   try {
-    sessionStorage.removeItem(storageKey);
+    if (storageKey) sessionStorage.removeItem(storageKey);
+    if (sessionTokenKey) sessionStorage.removeItem(sessionTokenKey);
   } catch {
     // Session storage is optional.
   }
@@ -4980,7 +5069,7 @@ function renderFlashcardAccountControls(playerName, passcode = "") {
   const account = getFlashcardAccountFor(playerName);
   const status = account?.status || "idle";
   const signedIn = account?.authenticated && account?.playerName === sanitizePracticePlayerName(playerName);
-  const message = account?.message || "Use a simple passcode to protect this learner's scores and progress.";
+  const message = account?.message || "New passcodes need 8+ characters; existing learner passcodes still work.";
   const statusClass = status === "synced"
     ? "flashcardAccountStatus flashcardAccountStatus--good"
     : status === "error"
@@ -4996,12 +5085,13 @@ function renderFlashcardAccountControls(playerName, passcode = "") {
           data-flashcard-passcode
           value="${escapeHtml(passcode)}"
           placeholder="Create or enter passcode"
+          minlength="4"
           maxlength="64"
           autocomplete="current-password"
           spellcheck="false"
         >
       </label>
-      <div class="${statusClass}" data-flashcard-account-status>${escapeHtml(message)}</div>
+      <div class="${statusClass}" data-flashcard-account-status role="status" aria-live="polite">${escapeHtml(message)}</div>
       ${signedIn ? `<button type="button" class="practiceSecondaryBtn learnerSwitchBtn" data-learner-logout>Switch learner</button>` : ""}
     </div>
   `;
@@ -5686,14 +5776,9 @@ async function loadPracticeLeaderboardOnline(verbKeys, selectedKeys) {
       verbKeys: verbKeys.join(","),
       selectedKeys: selectedKeys.join(",")
     });
-    const res = await fetch(`/api/practice-scores?${params.toString()}`);
-    const data = await res.json().catch(() => ({}));
+    const data = await window.IVC_API.get(`/api/practice-scores?${params.toString()}`);
     if (!isCurrentPracticeLeaderboardRequest(verbKeys, selectedKeys)) return;
-    if (!res.ok) {
-      PRACTICE_STATE.leaderboardStatus = "error";
-      PRACTICE_STATE.leaderboardMessage = data.message || "Leaderboard could not be loaded.";
-      PRACTICE_STATE.leaderboardData = null;
-    } else if (data.configured === false) {
+    if (data.configured === false) {
       PRACTICE_STATE.leaderboardStatus = "unavailable";
       PRACTICE_STATE.leaderboardMessage = data.message || "Online scores need storage setup.";
       PRACTICE_STATE.leaderboardData = null;
@@ -5942,14 +6027,9 @@ async function loadCombinedLeaderboardOnline(filters) {
     if (effective.challengeWeek) params.set("challengeWeek", effective.challengeWeek);
     if (effective.verbKeys.length) params.set("verbKeys", effective.verbKeys.join(","));
     if (effective.selectedKeys.length) params.set("selectedKeys", effective.selectedKeys.join(","));
-    const res = await fetch(`/api/practice-scores?${params.toString()}`);
-    const data = await res.json().catch(() => ({}));
+    const data = await window.IVC_API.get(`/api/practice-scores?${params.toString()}`);
     if (PRACTICE_STATE.combinedLeaderboardRequestKey !== requestKey) return;
-    if (!res.ok) {
-      PRACTICE_STATE.combinedLeaderboardStatus = "error";
-      PRACTICE_STATE.combinedLeaderboardMessage = data.message || "Combined leaderboard could not be loaded.";
-      PRACTICE_STATE.combinedLeaderboardData = null;
-    } else if (data.configured === false) {
+    if (data.configured === false) {
       PRACTICE_STATE.combinedLeaderboardStatus = "unavailable";
       PRACTICE_STATE.combinedLeaderboardMessage = data.message || "Online scores need storage setup.";
       PRACTICE_STATE.combinedLeaderboardData = null;
@@ -6609,14 +6689,7 @@ const INFINITIVE_GAME_CLUE_NOTES = {
 };
 
 function normalizeInfinitiveGameToken(value) {
-  return cleanText(value || "")
-    .normalize("NFC")
-    .toLocaleLowerCase("es-ES")
-    .replace(/\u00f1/g, "__enye__")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/__enye__/g, "\u00f1")
-    .replace(/[^a-z\u00f10-9]/g, "");
+  return window.IVC_TEXT.normalizeAnswerToken(value);
 }
 
 function normalizeInfinitiveGameInputValue(value) {
@@ -6766,6 +6839,7 @@ function defaultInfinitiveGameState(overrides = {}) {
     completed: false,
     failed: false,
     attemptId: "",
+    attemptToken: "",
     leaderboardStatus: "idle",
     leaderboardMessage: "",
     leaderboardData: null,
@@ -6915,13 +6989,14 @@ function buildInfinitiveGameEntries(listId, setNumber) {
   }));
 }
 
-function startInfinitiveGame(listId, setNumber, playerName, passcode = "") {
+function startInfinitiveGame(listId, setNumber, playerName, passcode = "", attempt = {}) {
   if (!playerName) {
     alert("Enter a player name for online scoring.");
     return;
   }
   const cleanPasscode = sanitizeFlashcardPasscode(passcode || getFlashcardAccountFor(playerName)?.passcode || loadFlashcardPasscode(playerName));
-  if (cleanPasscode.length < 4) {
+  const credentials = learnerCredentials(playerName, cleanPasscode);
+  if (!credentials.sessionToken && cleanPasscode.length < 4) {
     alert("Enter a passcode of at least 4 characters before starting.");
     return;
   }
@@ -6938,8 +7013,9 @@ function startInfinitiveGame(listId, setNumber, playerName, passcode = "") {
     playerName,
     passcode: cleanPasscode,
     entries,
-    startedAtMs: Date.now(),
-    attemptId: createInfinitiveGameAttemptId()
+    startedAtMs: Date.parse(attempt.startedAt || "") || Date.now(),
+    attemptId: attempt.attemptId || createInfinitiveGameAttemptId(),
+    attemptToken: attempt.token || ""
   });
   renderInfinitiveGameRun();
 }
@@ -6957,7 +7033,18 @@ async function startInfinitiveGameFromSetup() {
     : getInfinitiveGameState();
   const signedIn = await authenticateLearnerAccountOnline({ playerName, passcode });
   if (!signedIn) return;
-  startInfinitiveGame(setup.listId, setup.setNumber, playerName, passcode);
+  try {
+    const data = await window.IVC_API.post("/api/infinitive-game-scores", {
+      action: "start",
+      ...learnerCredentials(playerName, passcode),
+      listId: setup.listId,
+      setNumber: setup.setNumber
+    });
+    captureLearnerSession(playerName, data.account);
+    startInfinitiveGame(setup.listId, setup.setNumber, playerName, passcode, data.attempt || {});
+  } catch (err) {
+    alert(err?.message || "The online attempt could not be started.");
+  }
 }
 
 function currentInfinitiveGameEntry(game = getInfinitiveGameState()) {
@@ -7232,7 +7319,8 @@ function buildInfinitiveGameScorePayload(game) {
   return {
     attemptId: game.attemptId,
     playerName: game.playerName,
-    passcode: sanitizeFlashcardPasscode(game.passcode || getFlashcardAccountFor(game.playerName)?.passcode || loadFlashcardPasscode(game.playerName)),
+    ...learnerCredentials(game.playerName, game.passcode),
+    attemptToken: game.attemptToken,
     listId: game.listId,
     setNumber: game.setNumber,
     setVersion: INFINITIVE_GAME_VERSION,
@@ -7265,12 +7353,6 @@ function sortInfinitiveGameLeaderboardEntries(entries) {
     if (scoreDiff) return scoreDiff;
     const completedDiff = Number(!!b.completed) - Number(!!a.completed);
     if (completedDiff) return completedDiff;
-    const helpedVerbDiff = (Number(a.helpedVerbCount) || 0) - (Number(b.helpedVerbCount) || 0);
-    if (helpedVerbDiff) return helpedVerbDiff;
-    const hintDiff = (Number(a.hintCount) || 0) - (Number(b.hintCount) || 0);
-    if (hintDiff) return hintDiff;
-    const wrongDiff = (Number(a.wrongCount) || 0) - (Number(b.wrongCount) || 0);
-    if (wrongDiff) return wrongDiff;
     const durationDiff = (Number(a.durationMs) || 0) - (Number(b.durationMs) || 0);
     if (durationDiff) return durationDiff;
     return (Number(a.rank) || 0) - (Number(b.rank) || 0);
@@ -7360,14 +7442,9 @@ async function loadInfinitiveGameLeaderboardOnline(listId, setNumber, attemptId 
       setNumber: String(getInfinitiveGameSetNumber(setNumber))
     });
     if (attemptId) params.set("attemptId", attemptId);
-    const res = await fetch(`/api/infinitive-game-scores?${params.toString()}`);
-    const data = await res.json().catch(() => ({}));
+    const data = await window.IVC_API.get(`/api/infinitive-game-scores?${params.toString()}`);
     if (getInfinitiveGameState().leaderboardRequestKey !== requestKey) return;
-    if (!res.ok) {
-      game.leaderboardStatus = "error";
-      game.leaderboardMessage = data.message || "Leaderboard could not be loaded.";
-      game.leaderboardData = null;
-    } else if (data.configured === false) {
+    if (data.configured === false) {
       game.leaderboardStatus = "unavailable";
       game.leaderboardMessage = data.message || "Online scores need storage setup.";
       game.leaderboardData = null;
@@ -7390,18 +7467,10 @@ async function submitInfinitiveGameScoreOnline(payload) {
   const game = getInfinitiveGameState();
   const attemptId = payload.attemptId;
   try {
-    const res = await fetch("/api/infinitive-game-scores", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
+    const data = await window.IVC_API.post("/api/infinitive-game-scores", payload);
     if (getInfinitiveGameState().attemptId !== attemptId) return;
-    if (!res.ok) {
-      game.leaderboardStatus = "error";
-      game.leaderboardMessage = data.message || "Online score could not be saved.";
-      game.leaderboardData = null;
-    } else if (data.configured === false) {
+    captureLearnerSession(game.playerName, data.account);
+    if (data.configured === false) {
       game.leaderboardStatus = "unavailable";
       game.leaderboardMessage = data.message || "Online scores need storage setup.";
       game.leaderboardData = null;
@@ -7597,8 +7666,6 @@ function renderInfinitiveGameLeaderboardView(options = {}) {
 }
 
 const FLASHCARD_VERSION = 2;
-const FLASHCARD_DAY_MS = 24 * 60 * 60 * 1000;
-const FLASHCARD_AGAIN_DELAY_MS = 10 * 60 * 1000;
 const FLASHCARD_AGAIN_GAP = 3;
 const FLASHCARD_SESSION_SIZE_MIN = 5;
 const FLASHCARD_SESSION_SIZE_MAX = 100;
@@ -7697,7 +7764,7 @@ function defaultFlashcardProgressStore() {
 function flashcardProfileKey(playerName) {
   const cleaned = sanitizePracticePlayerName(playerName);
   if (!cleaned) return "";
-  return normalize(cleaned).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "";
+  return window.IVC_TEXT.playerSlug(cleaned) || "";
 }
 
 function getFlashcardProgressStore() {
@@ -7899,8 +7966,9 @@ function serializeFlashcardProgressCards(playerName) {
   return out;
 }
 
-function mergeFlashcardProgressCards(playerName, incomingCards) {
+function mergeFlashcardProgressCards(playerName, incomingCards, deletedCardIds = []) {
   const cards = getFlashcardProgressCards(playerName);
+  (deletedCardIds || []).forEach(cardId => delete cards[cardId]);
   Object.entries(incomingCards && typeof incomingCards === "object" ? incomingCards : {}).forEach(([cardId, raw]) => {
     const progress = normalizeFlashcardProgressRecord(raw);
     if (!progress) return;
@@ -7911,26 +7979,18 @@ function mergeFlashcardProgressCards(playerName, incomingCards) {
 }
 
 async function postFlashcardProgressOnline(payload) {
-  const res = await fetch("/api/flashcard-progress", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.message || "Online flashcard progress could not be saved.");
-  }
-  return data;
+  return await window.IVC_API.post("/api/flashcard-progress", payload);
 }
 
 async function authenticateLearnerAccountOnline(setup, options = {}) {
   const playerName = sanitizePracticePlayerName(setup?.playerName || "");
   const passcode = sanitizeFlashcardPasscode(setup?.passcode || "");
+  const credentials = passcode ? { playerName, passcode } : learnerCredentials(playerName);
   if (!playerName) {
     if (options.alert !== false) alert("Choose a learner or enter a name.");
     return false;
   }
-  if (passcode.length < 4) {
+  if (!credentials.sessionToken && passcode.length < 4) {
     if (options.alert !== false) alert("Enter a passcode of at least 4 characters.");
     return false;
   }
@@ -7941,15 +8001,7 @@ async function authenticateLearnerAccountOnline(setup, options = {}) {
   });
   updateFlashcardAccountDomStatus("syncing", "Signing in...");
   try {
-    const res = await fetch("/api/learner-account", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "auth", playerName, passcode })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.message || "Learner account could not be verified.");
-    }
+    const data = await window.IVC_API.post("/api/learner-account", { action: "auth", ...credentials });
     if (data.configured === false) {
       setFlashcardAccountStatus("unavailable", data.message || "Learner accounts need storage setup.", {
         playerName,
@@ -7960,10 +8012,11 @@ async function authenticateLearnerAccountOnline(setup, options = {}) {
       updateFlashcardAccountDomStatus("unavailable", PRACTICE_STATE.flashcardAccount.message);
       return false;
     }
-    saveFlashcardPasscode(playerName, passcode);
+    const sessionToken = captureLearnerSession(playerName, data.account);
     setFlashcardAccountStatus("synced", data.account?.created ? `Created and signed in as ${playerName}.` : `Signed in as ${playerName}.`, {
       playerName,
       passcode,
+      sessionToken,
       authenticated: true,
       storage: data.storage || "",
       created: !!data.account?.created,
@@ -7998,11 +8051,12 @@ function updateFlashcardAccountDomStatus(status, message) {
 async function syncFlashcardProgressOnline(setup, options = {}) {
   const playerName = sanitizePracticePlayerName(setup?.playerName || "");
   const passcode = sanitizeFlashcardPasscode(setup?.passcode || "");
+  const credentials = learnerCredentials(playerName, passcode);
   if (!playerName) {
     if (options.alert !== false) alert("Choose a learner or enter a name.");
     return false;
   }
-  if (passcode.length < 4) {
+  if (!credentials.sessionToken && passcode.length < 4) {
     if (options.alert !== false) alert("Enter a passcode of at least 4 characters.");
     return false;
   }
@@ -8015,8 +8069,7 @@ async function syncFlashcardProgressOnline(setup, options = {}) {
   try {
     const data = await postFlashcardProgressOnline({
       action: "sync",
-      playerName,
-      passcode,
+      ...credentials,
       cards: serializeFlashcardProgressCards(playerName)
     });
     if (data.configured === false) {
@@ -8029,11 +8082,12 @@ async function syncFlashcardProgressOnline(setup, options = {}) {
       updateFlashcardAccountDomStatus("unavailable", PRACTICE_STATE.flashcardAccount.message);
       return true;
     }
-    mergeFlashcardProgressCards(playerName, data.cards || {});
-    saveFlashcardPasscode(playerName, passcode);
+    mergeFlashcardProgressCards(playerName, data.cards || {}, data.deletedCardIds || []);
+    const sessionToken = captureLearnerSession(playerName, data.account);
     setFlashcardAccountStatus("synced", data.account?.created ? "Learner account created and synced." : "Online progress synced.", {
       playerName,
       passcode,
+      sessionToken,
       authenticated: true,
       storage: data.storage || "",
       created: !!data.account?.created,
@@ -8057,19 +8111,21 @@ async function syncFlashcardProgressOnline(setup, options = {}) {
 async function saveFlashcardProgressOnline(cardId, progress, game = getFlashcardState()) {
   const playerName = sanitizePracticePlayerName(game.playerName || "");
   const passcode = sanitizeFlashcardPasscode(game.passcode || getFlashcardAccountFor(playerName)?.passcode || "");
-  if (!playerName || passcode.length < 4) return;
+  const credentials = learnerCredentials(playerName, passcode);
+  if (!playerName || (!credentials.sessionToken && passcode.length < 4)) return;
   try {
     const data = await postFlashcardProgressOnline({
       action: "update",
-      playerName,
-      passcode,
+      ...credentials,
       cardId,
       progress
     });
     if (data.configured === false) return;
+    const sessionToken = captureLearnerSession(playerName, data.account);
     setFlashcardAccountStatus("synced", "Online progress saved.", {
       playerName,
       passcode,
+      sessionToken,
       authenticated: true,
       storage: data.storage || "",
       lastSyncedAt: Date.now()
@@ -8086,19 +8142,21 @@ async function saveFlashcardProgressOnline(cardId, progress, game = getFlashcard
 async function resetFlashcardProgressOnline(setup, cardIds) {
   const playerName = sanitizePracticePlayerName(setup?.playerName || "");
   const passcode = sanitizeFlashcardPasscode(setup?.passcode || "");
-  if (!playerName || passcode.length < 4) return false;
+  const credentials = learnerCredentials(playerName, passcode);
+  if (!playerName || (!credentials.sessionToken && passcode.length < 4)) return false;
   try {
     const data = await postFlashcardProgressOnline({
       action: "reset",
-      playerName,
-      passcode,
+      ...credentials,
       cardIds
     });
     if (data.configured === false) return true;
-    mergeFlashcardProgressCards(playerName, data.cards || {});
+    mergeFlashcardProgressCards(playerName, data.cards || {}, data.deletedCardIds || []);
+    const sessionToken = captureLearnerSession(playerName, data.account);
     setFlashcardAccountStatus("synced", "Online progress reset.", {
       playerName,
       passcode,
+      sessionToken,
       authenticated: true,
       storage: data.storage || "",
       lastSyncedAt: Date.now()
@@ -9103,7 +9161,7 @@ function startFlashcardSession(deckId, selectedKeys, sessionSize, playerName, pa
     alert("Choose a learner or enter a name before starting.");
     return;
   }
-  if (cleanPasscode.length < 4) {
+  if (!hasLearnerCredentials(learner, cleanPasscode)) {
     alert("Enter a passcode of at least 4 characters before starting.");
     return;
   }
@@ -9146,7 +9204,7 @@ async function startFlashcardSessionFromSetup() {
     alert("Choose a learner or enter a name before starting.");
     return;
   }
-  if (setup.passcode.length < 4) {
+  if (!hasLearnerCredentials(setup.playerName, setup.passcode)) {
     alert("Enter a passcode of at least 4 characters before starting.");
     return;
   }
@@ -9167,42 +9225,7 @@ function currentFlashcard(game = getFlashcardState()) {
 }
 
 function calculateFlashcardSchedule(progress, rating, now = Date.now()) {
-  const previous = progress || {
-    reps: 0,
-    lapses: 0,
-    ease: 2.5,
-    intervalDays: 0
-  };
-  let ease = Math.max(1.3, Number(previous.ease) || 2.5);
-  let intervalDays = Math.max(0, Number(previous.intervalDays) || 0);
-  let lapses = Math.max(0, Number(previous.lapses) || 0);
-  let dueAt = now;
-  if (rating === "again") {
-    ease = Math.max(1.3, ease - 0.2);
-    intervalDays = 0;
-    lapses += 1;
-    dueAt = now + FLASHCARD_AGAIN_DELAY_MS;
-  } else if (rating === "hard") {
-    ease = Math.max(1.3, ease - 0.15);
-    intervalDays = intervalDays ? Math.max(1, Math.round(intervalDays * 1.2)) : 1;
-    dueAt = now + (intervalDays * FLASHCARD_DAY_MS);
-  } else if (rating === "easy") {
-    ease = Math.min(3.2, ease + 0.15);
-    intervalDays = intervalDays ? Math.max(4, Math.round(intervalDays * ease * 1.3)) : 4;
-    dueAt = now + (intervalDays * FLASHCARD_DAY_MS);
-  } else {
-    intervalDays = intervalDays ? Math.max(2, Math.round(intervalDays * ease)) : 2;
-    dueAt = now + (intervalDays * FLASHCARD_DAY_MS);
-  }
-  return {
-    reps: Math.max(0, Number(previous.reps) || 0) + 1,
-    lapses,
-    ease,
-    intervalDays,
-    dueAt,
-    lastReviewedAt: now,
-    lastRating: rating
-  };
+  return window.IVC_FLASHCARDS.calculateSchedule(progress, rating, now);
 }
 
 function formatFlashcardInterval(schedule, rating) {
@@ -9415,7 +9438,7 @@ async function resetCurrentFlashcardDeckProgress() {
     alert("Choose a learner or enter a name before resetting progress.");
     return;
   }
-  if (setup.passcode.length < 4) {
+  if (!hasLearnerCredentials(setup.playerName, setup.passcode)) {
     alert("Enter a passcode of at least 4 characters before resetting progress.");
     return;
   }
@@ -9441,7 +9464,8 @@ function buildPracticeScorePayload(verbs, inputs, scored, attemptId) {
   return {
     attemptId,
     playerName: PRACTICE_STATE.playerName,
-    passcode: sanitizeFlashcardPasscode(getFlashcardAccountFor(PRACTICE_STATE.playerName)?.passcode || loadFlashcardPasscode(PRACTICE_STATE.playerName)),
+    ...learnerCredentials(PRACTICE_STATE.playerName),
+    attemptToken: PRACTICE_STATE.onlineAttemptToken,
     verbKeys: verbs.map(verb => verb._key),
     selectedKeys: [...PRACTICE_STATE.selectedKeys],
     inputs,
@@ -9454,18 +9478,10 @@ function buildPracticeScorePayload(verbs, inputs, scored, attemptId) {
 
 async function submitPracticeScoreOnline(payload) {
   try {
-    const res = await fetch("/api/practice-scores", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
+    const data = await window.IVC_API.post("/api/practice-scores", payload);
     if (PRACTICE_STATE.onlineAttemptId !== payload.attemptId) return;
-    if (!res.ok) {
-      PRACTICE_STATE.onlineScoreStatus = "error";
-      PRACTICE_STATE.onlineScoreMessage = data.message || "Online score could not be saved.";
-      PRACTICE_STATE.onlineLeaderboard = null;
-    } else if (data.configured === false) {
+    captureLearnerSession(PRACTICE_STATE.playerName, data.account);
+    if (data.configured === false) {
       PRACTICE_STATE.onlineScoreStatus = "unavailable";
       PRACTICE_STATE.onlineScoreMessage = data.message || "Online scores need storage setup.";
       PRACTICE_STATE.onlineLeaderboard = null;
@@ -9544,13 +9560,31 @@ function renderPracticeRun() {
   }
 }
 
-function startPracticeAttempt(verbKey, selectedKeys, verbKeys = null) {
+async function startPracticeAttempt(verbKey, selectedKeys, verbKeys = null) {
   const keys = practiceSelectionKeys(selectedKeys);
   const resolvedVerbKeys = Array.isArray(verbKeys) && verbKeys.length ? verbKeys : [verbKey];
   const verbs = resolvedVerbKeys.map(findVerbByKey).filter(Boolean);
   if (!verbs.length || verbs.some(verb => !hasPracticeAnswerKey(verb))) return;
   if (!verbs.some(verb => getPracticeCellKeys(verb, keys).length)) {
     alert("Select at least one form to practice.");
+    return;
+  }
+  let onlineAttempt;
+  try {
+    const data = await window.IVC_API.post("/api/practice-scores", {
+      action: "start",
+      ...learnerCredentials(PRACTICE_STATE.playerName),
+      verbKeys: verbs.map(verb => verb._key),
+      selectedKeys: keys
+    });
+    captureLearnerSession(PRACTICE_STATE.playerName, data.account);
+    onlineAttempt = data.attempt;
+  } catch (err) {
+    alert(err?.message || "The online practice attempt could not be started.");
+    return;
+  }
+  if (!onlineAttempt?.token || !onlineAttempt?.attemptId) {
+    alert("The online practice attempt could not be started.");
     return;
   }
   PRACTICE_STATE.selectedKeys = keys;
@@ -9561,13 +9595,14 @@ function startPracticeAttempt(verbKey, selectedKeys, verbKeys = null) {
   PRACTICE_STATE.summary = null;
   PRACTICE_STATE.submitted = false;
   PRACTICE_STATE.setupSkipsIntro = false;
-  PRACTICE_STATE.startedAtMs = Date.now();
+  PRACTICE_STATE.startedAtMs = Date.parse(onlineAttempt.startedAt || "") || Date.now();
   PRACTICE_STATE.submittedAtMs = 0;
   PRACTICE_STATE.durationMs = 0;
   PRACTICE_STATE.onlineScoreStatus = "idle";
   PRACTICE_STATE.onlineScoreMessage = "";
   PRACTICE_STATE.onlineLeaderboard = null;
-  PRACTICE_STATE.onlineAttemptId = "";
+  PRACTICE_STATE.onlineAttemptId = onlineAttempt.attemptId;
+  PRACTICE_STATE.onlineAttemptToken = onlineAttempt.token;
   renderPracticeRun();
 }
 
@@ -9584,7 +9619,11 @@ function submitPracticeAttempt() {
   if (!verbs.length) return;
   const inputs = collectPracticeInputs();
   const scored = summarizePracticeInputs(verbs, PRACTICE_STATE.selectedKeys, inputs);
-  const attemptId = `practice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const attemptId = PRACTICE_STATE.onlineAttemptId;
+  if (!attemptId || !PRACTICE_STATE.onlineAttemptToken) {
+    alert("This attempt is no longer valid. Start a new practice attempt.");
+    return;
+  }
   const submittedAtMs = Date.now();
   const startedAtMs = Number(PRACTICE_STATE.startedAtMs) || submittedAtMs;
   PRACTICE_STATE.inputs = inputs;
@@ -9596,7 +9635,6 @@ function submitPracticeAttempt() {
   PRACTICE_STATE.onlineScoreStatus = "saving";
   PRACTICE_STATE.onlineScoreMessage = "";
   PRACTICE_STATE.onlineLeaderboard = null;
-  PRACTICE_STATE.onlineAttemptId = attemptId;
   PRACTICE_STATE.attempts.push({
     id: attemptId,
     verbKeys: verbs.map(verb => verb._key),
@@ -9751,6 +9789,34 @@ function bindPracticeModalInteractions() {
   const { overlay, modal } = practiceOverlayEls();
   if (!overlay || !modal) return;
 
+  if (modal._ivcFocusTrapHandler) modal.removeEventListener("keydown", modal._ivcFocusTrapHandler);
+  modal._ivcFocusTrapHandler = (event) => {
+    if (event.key === "Escape" && !PRACTICE_STATE.modalLocked) {
+      event.preventDefault();
+      hidePracticeModal();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const focusable = Array.from(modal.querySelectorAll(
+      "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"
+    )).filter(element => element.offsetParent !== null);
+    if (!focusable.length) {
+      event.preventDefault();
+      modal.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  modal.addEventListener("keydown", modal._ivcFocusTrapHandler);
+
   overlay.onclick = (e) => {
     if (e.target === overlay && !PRACTICE_STATE.modalLocked) hidePracticeModal();
   };
@@ -9832,7 +9898,7 @@ function bindPracticeModalInteractions() {
     if (!modal.querySelector("[data-flashcard-start]")) return;
     const setup = getFlashcardSetupFromModal();
     if (!setup.playerName) return;
-    if (setup.passcode.length < 4) {
+    if (!hasLearnerCredentials(setup.playerName, setup.passcode)) {
       alert("Enter a passcode of at least 4 characters to load learner progress.");
       modal.querySelector("[data-flashcard-passcode]")?.focus();
       return;
@@ -9856,7 +9922,7 @@ function bindPracticeModalInteractions() {
       const passcode = loadFlashcardPasscode(playerName);
       const passcodeInput = modal.querySelector("[data-flashcard-passcode]");
       if (passcodeInput) passcodeInput.value = passcode;
-      setFlashcardAccountStatus("idle", "Use a simple passcode to protect this learner's scores and progress.", {
+      setFlashcardAccountStatus("idle", "New passcodes need 8+ characters; existing learner passcodes still work.", {
         playerName,
         passcode,
         authenticated: false
@@ -9944,7 +10010,7 @@ function bindPracticeModalInteractions() {
       alert("Choose a learner or enter a name to view progress.");
       return;
     }
-    if (setup.passcode.length < 4) {
+    if (!hasLearnerCredentials(setup.playerName, setup.passcode)) {
       alert("Enter a passcode of at least 4 characters to view progress.");
       return;
     }
@@ -9985,7 +10051,7 @@ function bindPracticeModalInteractions() {
       alert("Choose a learner or enter a name to view progress.");
       return;
     }
-    if (passcode.length < 4) {
+    if (!hasLearnerCredentials(playerName, passcode)) {
       alert("Enter a passcode of at least 4 characters to view progress.");
       return;
     }
@@ -10122,8 +10188,7 @@ function bindPracticeModalInteractions() {
     });
   });
   modal.querySelector("[data-infinitive-game-retry]")?.addEventListener("click", () => {
-    const game = getInfinitiveGameState();
-    startInfinitiveGame(game.listId, game.setNumber, game.playerName, game.passcode);
+    startInfinitiveGameFromSetup();
   });
   modal.querySelector("[data-infinitive-game-missed]")?.addEventListener("click", () => {
     const game = getInfinitiveGameState();
@@ -10246,49 +10311,19 @@ function bindPracticeModalInteractions() {
   });
 }
 
-function bindPracticeLaunch(detailRoot) {
-  detailRoot.querySelectorAll("[data-practice-launch]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+function bindDetailActivityLaunch(detailRoot) {
+  detailRoot.querySelectorAll("[data-detail-action]").forEach(button => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
       if (ACTIVE_EDITOR) commitInlineEdit(0);
       hidePopover();
-      resetPracticeChallengeWeekDefault();
-      renderPracticeSetup(btn.dataset.practiceLaunch || CURRENT_VERB_KEY, { useCurrentChallengeDefault: true });
-    });
-  });
-  detailRoot.querySelectorAll("[data-leaderboard-launch]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (ACTIVE_EDITOR) commitInlineEdit(0);
-      hidePopover();
-      PRACTICE_STATE.verbKey = btn.dataset.leaderboardLaunch || CURRENT_VERB_KEY;
-      viewCombinedLeaderboard(PRACTICE_STATE.combinedLeaderboardFilters);
-    });
-  });
-  detailRoot.querySelectorAll("[data-infinitive-game-launch]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (ACTIVE_EDITOR) commitInlineEdit(0);
-      hidePopover();
-      renderInfinitiveGameSetup();
-    });
-  });
-  detailRoot.querySelectorAll("[data-flashcard-launch]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (ACTIVE_EDITOR) commitInlineEdit(0);
-      hidePopover();
-      renderFlashcardSetup();
+      handleSidebarAction(button.dataset.detailAction);
     });
   });
 }
 
-function openInitialPracticeSetup() {
-  if (isPracticeOverlayOpen()) return;
+function openWeeklyCourseIntro() {
   resetPracticeChallengeWeekDefault();
   const appliedChallenge = applyCurrentPracticeChallengeDefault();
   if (appliedChallenge?.verbKeys?.length) {
@@ -10301,6 +10336,11 @@ function openInitialPracticeSetup() {
     return;
   }
   renderPracticeSetup(CURRENT_VERB_KEY, { useCurrentChallengeDefault: true });
+}
+
+function openInitialPracticeSetup() {
+  if (isPracticeOverlayOpen()) return;
+  openWeeklyCourseIntro();
 }
 
 function saveDraftSnapshot() {
@@ -11240,6 +11280,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initFilterDropdowns();
   refreshFilterDropdowns();
   renderList(q.value || "");
+  bindSidebarNavigation();
   setTimeout(openInitialPracticeSetup, 0);
   ensureMainCardLayoutObserver();
   queueSidebarSync();

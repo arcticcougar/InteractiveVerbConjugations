@@ -1,6 +1,6 @@
 # Interactive Spanish Verb Conjugations
 
-A browser-based Spanish conjugation reference and practice app built around the *501 Spanish Verbs* dataset, with weekly challenge practice and online leaderboards.
+A browser-based Spanish conjugation reference and practice app built around the _501 Spanish Verbs_ dataset, with weekly challenge practice and online leaderboards.
 
 ## What This Project Is
 
@@ -11,6 +11,7 @@ This repo contains a single-page app that:
 - Supports scored practice from the current verb, custom verb sets, or the current Essential 55 weekly challenge.
 - Lets you add custom verbs and grow your own practice list.
 - Persists local app state in browser storage.
+- Uses short-lived signed learner sessions and server-issued attempt tokens for online scoring.
 
 The current production deployment is hosted from this repo via Vercel.
 
@@ -66,6 +67,15 @@ The old global `Ctrl+Shift` learner shortcuts have been retired so practice runs
 
 - `Interactive__Verbs.html`: Main app HTML + CSS shell.
 - `interactive_verbs_app.js`: Main runtime logic (state, rendering, practice, shortcuts, custom verbs).
+- `interactive_verbs_api_client.js`: Shared browser API transport and JSON error handling.
+- `shared-normalization.js`: Shared Spanish-aware normalization that keeps `n` and `ñ` distinct.
+- `flashcard-scheduler.js`: Pure spaced-repetition scheduling logic.
+- `api/http-utils.js`: Shared API response, request-size, and safe-error helpers.
+- `api/auth-tokens.js`: Signed learner sessions and server-issued attempt tokens.
+- `api/blob-attempt-store.js`: Immutable Blob records for leaderboard attempts.
+- `api/blob-progress-store.js`: Append-only Blob events for flashcard progress.
+- `scripts/migrate-postgres.js`: Explicit Postgres schema migration entrypoint.
+- `tests/`: Unit and integrity tests run with Node's built-in test runner.
 - `verbs-data.js`: Browser-loaded data payload.
 - `verbs-data.json`: Canonical data JSON.
 - `build_501_data.py`: Parser/build script that regenerates `verbs-data.json` and `verbs-data.js`.
@@ -75,6 +85,8 @@ The old global `Ctrl+Shift` learner shortcuts have been retired so practice runs
 - `vercel.json`: Root rewrite to `Interactive__Verbs.html`.
 
 ## Run Locally
+
+Use Node.js 22 for local checks and Vercel functions. The linked Vercel project's Node.js setting must also be `22.x`.
 
 ### 1) Serve the folder
 
@@ -123,14 +135,38 @@ Default outputs include:
 
 Vercel is configured as a static deployment with `/` rewritten to `Interactive__Verbs.html`.
 
+### Database migration
+
+Postgres schema changes are intentionally not run inside API requests. Before deploying API changes, set `POSTGRES_URL` or `DATABASE_URL` and run:
+
+```powershell
+npm run migrate
+```
+
+Existing learner passcodes of four or more characters remain valid. New learners and passcode resets require at least eight characters.
+
+Online score timing is measured from a signed server-issued attempt token. Hint and mistake counters remain visible but are not leaderboard tie-breakers because they cannot be independently verified by the server.
+
 Typical release flow:
 
 ```powershell
 git add .
 git commit -m "Describe change"
 git push origin main
+npm run migrate
 vercel --prod --yes
 ```
+
+## Quality checks
+
+Install dependencies and run the complete check suite:
+
+```powershell
+npm install
+npm run check
+```
+
+Individual commands are available as `npm test`, `npm run lint`, and `npm run format:check`.
 
 ## Design Principle
 

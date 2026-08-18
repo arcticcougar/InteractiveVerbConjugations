@@ -1,0 +1,24 @@
+.git
+.vscode
+.vercel
+node_modules
+.env*
+
+backup*
+docs
+overrides
+scripts
+tests
+
+*.md
+*.pptx
+*.py
+*.tsv
+*.txt
+batch_*.json
+Screenshot *.png
+book layout explained.png
+verbs-data - Copy.js
+Interactive__Verbs_StyleEditor.html
+essential verbs paper version.xlsx
+Untitled

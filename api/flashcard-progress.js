@@ -1,24 +1,23 @@
 "use strict";
 
 const learnerAccounts = require("./learner-accounts");
+const { json, methodNotAllowed, readJsonBody, sendError } = require("./http-utils");
+const blobProgress = require("./blob-progress-store");
 
 const MAX_CARD_ID_LENGTH = 180;
 const MAX_CARDS_PER_SYNC = 12000;
 
-let SCHEMA_READY = false;
-
-function json(res, status, payload) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(payload));
-}
-
 function cleanText(input) {
-  return String(input || "").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+  return String(input || "")
+    .replace(/\u00ad/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function sanitizeCardId(value) {
-  return cleanText(value).replace(/[^\w|:.-]/g, "").slice(0, MAX_CARD_ID_LENGTH);
+  return cleanText(value)
+    .replace(/[^\w|:.-]/g, "")
+    .slice(0, MAX_CARD_ID_LENGTH);
 }
 
 function clampNumber(value, min, max, fallback = 0) {
@@ -62,44 +61,8 @@ function shouldReplaceProgress(existing, incoming) {
   return (Number(incoming.reps) || 0) >= (Number(existing.reps) || 0);
 }
 
-function mergeProgressMaps(base, incoming) {
-  const merged = { ...(base || {}) };
-  Object.entries(incoming || {}).forEach(([cardId, progress]) => {
-    if (shouldReplaceProgress(merged[cardId], progress)) merged[cardId] = progress;
-  });
-  return merged;
-}
-
-async function ensureSchema(pool) {
-  if (SCHEMA_READY) return;
-  await learnerAccounts.ensureLearnerSchema(pool);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flashcard_progress (
-      account_id BIGINT NOT NULL REFERENCES flashcard_accounts(id) ON DELETE CASCADE,
-      card_id TEXT NOT NULL,
-      reps INTEGER NOT NULL DEFAULT 0,
-      lapses INTEGER NOT NULL DEFAULT 0,
-      ease REAL NOT NULL DEFAULT 2.5,
-      interval_days REAL NOT NULL DEFAULT 0,
-      due_at BIGINT NOT NULL DEFAULT 0,
-      last_reviewed_at BIGINT NOT NULL DEFAULT 0,
-      last_rating TEXT NOT NULL DEFAULT '',
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY (account_id, card_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_flashcard_progress_account_reviewed
-      ON flashcard_progress (account_id, last_reviewed_at DESC);
-  `);
-  SCHEMA_READY = true;
-}
-
 async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  if (typeof req.body === "string" && req.body.trim()) return JSON.parse(req.body);
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
+  return await readJsonBody(req, { maxBytes: 4 * 1024 * 1024 });
 }
 
 function mapPgProgress(row) {
@@ -115,11 +78,14 @@ function mapPgProgress(row) {
 }
 
 async function getPgCards(pool, accountId) {
-  const rows = await pool.query(`
+  const rows = await pool.query(
+    `
     SELECT card_id, reps, lapses, ease, interval_days, due_at, last_reviewed_at, last_rating
     FROM flashcard_progress
     WHERE account_id = $1
-  `, [accountId]);
+  `,
+    [accountId]
+  );
   const cards = {};
   rows.rows.forEach(row => {
     cards[row.card_id] = mapPgProgress(row);
@@ -128,10 +94,16 @@ async function getPgCards(pool, accountId) {
 }
 
 async function upsertPgCard(pool, accountId, cardId, progress) {
-  await pool.query(`
+  await pool.query(
+    `
     INSERT INTO flashcard_progress (
       account_id, card_id, reps, lapses, ease, interval_days, due_at, last_reviewed_at, last_rating, updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+    )
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()
+    WHERE NOT EXISTS (
+      SELECT 1 FROM flashcard_progress_tombstones
+      WHERE account_id = $1 AND card_id = $2 AND reset_at >= $8
+    )
     ON CONFLICT (account_id, card_id) DO UPDATE SET
       reps = EXCLUDED.reps,
       lapses = EXCLUDED.lapses,
@@ -141,23 +113,29 @@ async function upsertPgCard(pool, accountId, cardId, progress) {
       last_reviewed_at = EXCLUDED.last_reviewed_at,
       last_rating = EXCLUDED.last_rating,
       updated_at = NOW()
-  `, [
-    accountId,
-    cardId,
-    progress.reps,
-    progress.lapses,
-    progress.ease,
-    progress.intervalDays,
-    progress.dueAt,
-    progress.lastReviewedAt,
-    progress.lastRating
-  ]);
+    WHERE flashcard_progress.last_reviewed_at <= EXCLUDED.last_reviewed_at
+  `,
+    [
+      accountId,
+      cardId,
+      progress.reps,
+      progress.lapses,
+      progress.ease,
+      progress.intervalDays,
+      progress.dueAt,
+      progress.lastReviewedAt,
+      progress.lastRating
+    ]
+  );
+  await pool.query(
+    "DELETE FROM flashcard_progress_tombstones WHERE account_id = $1 AND card_id = $2 AND reset_at < $3",
+    [accountId, cardId, progress.lastReviewedAt]
+  );
 }
 
 async function handlePostgres(body, auth) {
   const pool = learnerAccounts.getPool();
   if (!pool) return null;
-  await ensureSchema(pool);
   const accountId = auth.account.id;
   const action = cleanText(body.action || "sync").toLowerCase();
 
@@ -167,14 +145,35 @@ async function handlePostgres(body, auth) {
       .filter(Boolean)
       .slice(0, MAX_CARDS_PER_SYNC);
     if (cardIds.length) {
-      await pool.query(
-        "DELETE FROM flashcard_progress WHERE account_id = $1 AND card_id = ANY($2::text[])",
-        [accountId, cardIds]
-      );
+      const resetAt = Date.now();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `INSERT INTO flashcard_progress_tombstones (account_id, card_id, reset_at)
+           SELECT $1, ids.card_id, $3 FROM UNNEST($2::text[]) AS ids(card_id)
+           ON CONFLICT (account_id, card_id) DO UPDATE SET reset_at = EXCLUDED.reset_at`,
+          [accountId, cardIds, resetAt]
+        );
+        await client.query("DELETE FROM flashcard_progress WHERE account_id = $1 AND card_id = ANY($2::text[])", [
+          accountId,
+          cardIds
+        ]);
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
     }
   } else if (action === "update") {
     const cardId = sanitizeCardId(body.cardId);
-    if (!cardId) return { status: 400, payload: { ok: false, message: "Card id is required." } };
+    if (!cardId)
+      return {
+        status: 400,
+        payload: { ok: false, message: "Card id is required." }
+      };
     await upsertPgCard(pool, accountId, cardId, sanitizeProgressRecord(body.progress));
   } else {
     const incoming = sanitizeCardsMap(body.cards);
@@ -189,6 +188,9 @@ async function handlePostgres(body, auth) {
   }
 
   const cards = await getPgCards(pool, accountId);
+  const tombstones = await pool.query("SELECT card_id FROM flashcard_progress_tombstones WHERE account_id = $1", [
+    accountId
+  ]);
   return {
     status: 200,
     payload: {
@@ -196,7 +198,8 @@ async function handlePostgres(body, auth) {
       configured: true,
       storage: "postgres",
       account: learnerAccounts.accountPayload(auth),
-      cards
+      cards,
+      deletedCardIds: tombstones.rows.map(row => row.card_id)
     }
   };
 }
@@ -204,26 +207,45 @@ async function handlePostgres(body, auth) {
 async function handleBlob(body, auth) {
   const pathname = auth.blob?.pathname;
   const doc = auth.blob?.doc;
-  if (!pathname || !doc) return { status: 400, payload: { ok: false, message: "Learner account could not be loaded." } };
+  if (!pathname || !doc)
+    return {
+      status: 400,
+      payload: { ok: false, message: "Learner account could not be loaded." }
+    };
 
   const action = cleanText(body.action || "sync").toLowerCase();
   if (action === "reset") {
-    (Array.isArray(body.cardIds) ? body.cardIds : [])
+    const cardIds = (Array.isArray(body.cardIds) ? body.cardIds : [])
       .map(sanitizeCardId)
       .filter(Boolean)
-      .slice(0, MAX_CARDS_PER_SYNC)
-      .forEach(cardId => {
-        delete doc.cards[cardId];
+      .slice(0, MAX_CARDS_PER_SYNC);
+    if (cardIds.length)
+      await blobProgress.appendProgressEvent(doc.playerSlug, {
+        action: "reset",
+        cardIds
       });
   } else if (action === "update") {
     const cardId = sanitizeCardId(body.cardId);
-    if (!cardId) return { status: 400, payload: { ok: false, message: "Card id is required." } };
+    if (!cardId)
+      return {
+        status: 400,
+        payload: { ok: false, message: "Card id is required." }
+      };
     const progress = sanitizeProgressRecord(body.progress);
-    if (shouldReplaceProgress(doc.cards[cardId], progress)) doc.cards[cardId] = progress;
+    await blobProgress.appendProgressEvent(doc.playerSlug, {
+      action: "update",
+      cards: { [cardId]: progress }
+    });
   } else {
-    doc.cards = mergeProgressMaps(doc.cards, sanitizeCardsMap(body.cards));
+    const cards = sanitizeCardsMap(body.cards);
+    if (Object.keys(cards).length)
+      await blobProgress.appendProgressEvent(doc.playerSlug, {
+        action: "sync",
+        cards
+      });
   }
-  await learnerAccounts.writeBlobLearnerDoc(pathname, doc);
+  const events = await blobProgress.readProgressEvents(doc.playerSlug);
+  const reduced = blobProgress.reduceProgressEvents(doc.cards, events, shouldReplaceProgress);
   return {
     status: 200,
     payload: {
@@ -231,7 +253,8 @@ async function handleBlob(body, auth) {
       configured: true,
       storage: "blob",
       account: learnerAccounts.accountPayload(auth),
-      cards: doc.cards
+      cards: reduced.cards,
+      deletedCardIds: reduced.deletedCardIds
     }
   };
 }
@@ -243,11 +266,13 @@ module.exports = async function handler(req, res) {
       return res.end();
     }
     if (req.method !== "POST") {
-      res.setHeader("Allow", "POST");
-      return json(res, 405, { ok: false, message: "Method not allowed." });
+      return methodNotAllowed(res, ["POST"]);
     }
     const body = await readBody(req);
-    const auth = await learnerAccounts.authenticateLearner(body, { create: true });
+    const auth = await learnerAccounts.authenticateLearner(body, {
+      create: true,
+      request: req
+    });
     if (!auth.ok) return json(res, auth.status, auth.payload);
 
     if (auth.storage === "postgres") {
@@ -266,9 +291,6 @@ module.exports = async function handler(req, res) {
       message: "Online flashcard progress needs Vercel Blob or Postgres storage configured."
     });
   } catch (err) {
-    return json(res, 400, {
-      ok: false,
-      message: err?.message || "Flashcard progress could not be saved."
-    });
+    return sendError(res, err, "Flashcard progress could not be saved.");
   }
 };

@@ -2,8 +2,23 @@
   "name": "interactive-verb-conjugations",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "eslint --max-warnings=0 api scripts/*.js tests *.js",
+    "format": "prettier --write api scripts/*.js tests *.js package.json vercel.json README.md",
+    "format:check": "prettier --check api scripts/*.js tests *.js package.json vercel.json README.md",
+    "migrate": "node scripts/migrate-postgres.js",
+    "check": "npm run test && npm run lint && npm run format:check"
+  },
   "dependencies": {
     "@vercel/blob": "^2.0.0",
     "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.1",
+    "prettier": "^3.7.4"
   }
 }

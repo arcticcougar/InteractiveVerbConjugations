@@ -1,6 +1,10 @@
 "use strict";
 
 const { createHash, randomBytes, timingSafeEqual, pbkdf2Sync } = require("crypto");
+const IVC_TEXT = require("../shared-normalization");
+const { unauthorized, tooManyRequests } = require("./http-utils");
+const { assertLoginAllowed, recordLoginFailure, clearLoginFailures } = require("./auth-rate-limit");
+const { issueSessionToken, verifySessionToken } = require("./auth-tokens");
 
 const LEARNER_ACCOUNT_VERSION = "learner-account-v2";
 const PASSCODE_ALGO = "pbkdf2-sha256";
@@ -8,19 +12,12 @@ const LEGACY_PASSCODE_ALGO = "sha256";
 const PBKDF2_ITERATIONS = 210000;
 const PASSCODE_KEY_BYTES = 32;
 const MAX_PASSCODE_LENGTH = 64;
+const MIN_EXISTING_PASSCODE_LENGTH = 4;
+const MIN_NEW_PASSCODE_LENGTH = 8;
 
 let POOL = null;
-let SCHEMA_READY = false;
-
 function cleanText(input) {
-  return String(input || "").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
-}
-
-function normalize(value) {
-  return cleanText(value)
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "");
+  return IVC_TEXT.cleanText(input);
 }
 
 function sanitizePlayerName(name) {
@@ -32,14 +29,13 @@ function sanitizePlayerName(name) {
 }
 
 function playerSlug(playerName) {
-  return normalize(playerName)
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 64);
+  return IVC_TEXT.playerSlug(playerName);
 }
 
 function sanitizePasscode(value) {
-  return String(value || "").trim().slice(0, MAX_PASSCODE_LENGTH);
+  return String(value || "")
+    .trim()
+    .slice(0, MAX_PASSCODE_LENGTH);
 }
 
 function hashPasscode(passcode, salt, algo = PASSCODE_ALGO) {
@@ -94,41 +90,46 @@ function getPool() {
   return POOL;
 }
 
-async function ensureLearnerSchema(pool) {
-  if (SCHEMA_READY) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flashcard_accounts (
-      id BIGSERIAL PRIMARY KEY,
-      player_slug TEXT NOT NULL UNIQUE,
-      player_name TEXT NOT NULL,
-      passcode_salt TEXT NOT NULL,
-      passcode_hash TEXT NOT NULL,
-      passcode_algo TEXT NOT NULL DEFAULT 'sha256',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    ALTER TABLE flashcard_accounts ADD COLUMN IF NOT EXISTS passcode_algo TEXT NOT NULL DEFAULT 'sha256';
-  `);
-  SCHEMA_READY = true;
+async function ensureLearnerSchema() {
+  // Kept as a compatibility hook for callers. Schema changes now run through `npm run migrate`.
 }
 
 function validateCredentials(body) {
   const playerName = sanitizePlayerName(body?.playerName);
   const slug = playerSlug(playerName);
   const passcode = sanitizePasscode(body?.passcode);
+  const sessionToken = cleanText(body?.sessionToken || "");
   if (!playerName || !slug) return { error: "Choose a learner or enter a name." };
-  if (passcode.length < 4) return { error: "Enter a passcode of at least 4 characters." };
-  return { playerName, slug, passcode };
+  if (!sessionToken && passcode.length < MIN_EXISTING_PASSCODE_LENGTH) {
+    return {
+      error: `Enter a passcode of at least ${MIN_EXISTING_PASSCODE_LENGTH} characters.`
+    };
+  }
+  return { playerName, slug, passcode, sessionToken };
 }
 
 async function authenticatePostgresLearner(pool, credentials, options = {}) {
   await ensureLearnerSchema(pool);
-  const found = await pool.query(
-    "SELECT * FROM flashcard_accounts WHERE player_slug = $1 LIMIT 1",
-    [credentials.slug]
-  );
+  const found = await pool.query("SELECT * FROM flashcard_accounts WHERE player_slug = $1 LIMIT 1", [credentials.slug]);
   if (found.rows[0]) {
     const account = found.rows[0];
+    if (credentials.sessionToken) {
+      verifySessionToken(credentials.sessionToken, { account });
+      return {
+        ok: true,
+        storage: "postgres",
+        account,
+        created: false,
+        upgraded: false,
+        authenticatedWithSession: true
+      };
+    }
+    assertLoginAllowed(options.request, credentials.slug);
+    const lockedUntil = Date.parse(account.locked_until || "") || 0;
+    if (lockedUntil > Date.now()) {
+      const waitSeconds = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+      throw tooManyRequests(`Too many failed attempts. Try again in ${waitSeconds} seconds.`);
+    }
     const verified = verifyPasscodeRecord(
       credentials.passcode,
       account.passcode_salt,
@@ -136,10 +137,30 @@ async function authenticatePostgresLearner(pool, credentials, options = {}) {
       account.passcode_algo || LEGACY_PASSCODE_ALGO
     );
     if (!verified.ok) {
-      return { ok: false, status: 401, payload: { ok: false, message: "That passcode does not match this learner." } };
+      recordLoginFailure(options.request, credentials.slug);
+      const failures = Math.max(0, Number(account.failed_attempts) || 0) + 1;
+      const lockSeconds = failures >= 5 ? Math.min(900, 2 ** Math.min(9, failures - 4)) : 0;
+      await pool.query(
+        "UPDATE flashcard_accounts SET failed_attempts = $1, locked_until = $2, updated_at = NOW() WHERE id = $3",
+        [failures, lockSeconds ? new Date(Date.now() + lockSeconds * 1000) : null, account.id]
+      );
+      return {
+        ok: false,
+        status: 401,
+        payload: {
+          ok: false,
+          message: "That passcode does not match this learner."
+        }
+      };
     }
+    clearLoginFailures(options.request, credentials.slug);
     const updates = [];
     const values = [];
+    if (Number(account.failed_attempts) || 0 || account.locked_until) {
+      updates.push("failed_attempts = 0", "locked_until = NULL");
+      account.failed_attempts = 0;
+      account.locked_until = null;
+    }
     if (account.player_name !== credentials.playerName) {
       values.push(credentials.playerName);
       updates.push(`player_name = $${values.length}`);
@@ -164,20 +185,57 @@ async function authenticatePostgresLearner(pool, credentials, options = {}) {
         values
       );
     }
-    return { ok: true, storage: "postgres", account, created: false, upgraded: verified.needsUpgrade };
+    return {
+      ok: true,
+      storage: "postgres",
+      account,
+      created: false,
+      upgraded: verified.needsUpgrade
+    };
   }
 
   if (options.create === false) {
-    return { ok: false, status: 404, payload: { ok: false, message: "Learner account was not found." } };
+    return {
+      ok: false,
+      status: 404,
+      payload: { ok: false, message: "Learner account was not found." }
+    };
+  }
+  if (credentials.sessionToken) throw unauthorized("Your session has expired. Sign in again.");
+  if (credentials.passcode.length < MIN_NEW_PASSCODE_LENGTH) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        ok: false,
+        message: `New learner passcodes must be at least ${MIN_NEW_PASSCODE_LENGTH} characters.`
+      }
+    };
   }
 
   const pass = makePasscodeRecord(credentials.passcode);
-  const inserted = await pool.query(`
+  const inserted = await pool.query(
+    `
     INSERT INTO flashcard_accounts (player_slug, player_name, passcode_salt, passcode_hash, passcode_algo)
     VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (player_slug) DO NOTHING
     RETURNING *
-  `, [credentials.slug, credentials.playerName, pass.salt, pass.hash, pass.algo]);
-  return { ok: true, storage: "postgres", account: inserted.rows[0], created: true, upgraded: false };
+  `,
+    [credentials.slug, credentials.playerName, pass.salt, pass.hash, pass.algo]
+  );
+  if (!inserted.rows[0]) {
+    return await authenticatePostgresLearner(pool, credentials, {
+      ...options,
+      create: false
+    });
+  }
+  return {
+    ok: true,
+    storage: "postgres",
+    account: inserted.rows[0],
+    created: true,
+    upgraded: false
+  };
 }
 
 function getBlobPath(slug) {
@@ -227,42 +285,99 @@ async function readBlobLearnerDoc(playerName, slug, passcode) {
   try {
     const result = await get(pathname, { access: "private", useCache: false });
     if (!result || result.statusCode !== 200) {
-      return { pathname, doc: createBlobLearnerDoc(playerName, slug, passcode), created: true };
+      return {
+        pathname,
+        doc: createBlobLearnerDoc(playerName, slug, passcode),
+        created: true,
+        etag: ""
+      };
     }
     const text = await streamToText(result.stream);
     const parsed = text ? JSON.parse(text) : null;
-    return { pathname, doc: normalizeBlobLearnerDoc(parsed, playerName, slug, passcode), created: false };
+    return {
+      pathname,
+      doc: normalizeBlobLearnerDoc(parsed, playerName, slug, passcode),
+      created: false,
+      etag: result.etag || ""
+    };
   } catch (err) {
     if (/not.?found/i.test(err?.name || "") || /not.?found/i.test(err?.message || "")) {
-      return { pathname, doc: createBlobLearnerDoc(playerName, slug, passcode), created: true };
+      return {
+        pathname,
+        doc: createBlobLearnerDoc(playerName, slug, passcode),
+        created: true,
+        etag: ""
+      };
     }
     throw err;
   }
 }
 
-async function writeBlobLearnerDoc(pathname, doc) {
+async function writeBlobLearnerDoc(pathname, doc, etag = "") {
   const { put } = require("@vercel/blob");
   doc.version = LEARNER_ACCOUNT_VERSION;
   doc.updatedAt = new Date().toISOString();
   return await put(pathname, JSON.stringify(doc), {
     access: "private",
-    allowOverwrite: true,
+    addRandomSuffix: false,
+    allowOverwrite: !!etag,
+    ...(etag ? { ifMatch: etag } : {}),
     contentType: "application/json",
     cacheControlMaxAge: 60
   });
 }
 
 async function authenticateBlobLearner(credentials, options = {}) {
-  const { pathname, doc, created } = await readBlobLearnerDoc(
+  const { pathname, doc, created, etag } = await readBlobLearnerDoc(
     credentials.playerName,
     credentials.slug,
     credentials.passcode
   );
   if (created && options.create === false) {
-    return { ok: false, status: 404, payload: { ok: false, message: "Learner account was not found." } };
+    return {
+      ok: false,
+      status: 404,
+      payload: { ok: false, message: "Learner account was not found." }
+    };
+  }
+  if (created && credentials.sessionToken) throw unauthorized("Your session has expired. Sign in again.");
+  if (created && credentials.passcode.length < MIN_NEW_PASSCODE_LENGTH) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        ok: false,
+        message: `New learner passcodes must be at least ${MIN_NEW_PASSCODE_LENGTH} characters.`
+      }
+    };
   }
   let upgraded = false;
   if (!created) {
+    if (credentials.sessionToken) {
+      verifySessionToken(credentials.sessionToken, {
+        account: { player_slug: doc.playerSlug },
+        blob: { doc }
+      });
+      return {
+        ok: true,
+        storage: "blob",
+        account: {
+          player_name: doc.playerName,
+          player_slug: doc.playerSlug,
+          id: null
+        },
+        blob: { pathname, doc, etag },
+        created: false,
+        upgraded: false,
+        authenticatedWithSession: true
+      };
+    }
+    assertLoginAllowed(options.request, credentials.slug);
+    const lockedUntil = Date.parse(doc.lockedUntil || "") || 0;
+    if (lockedUntil > Date.now()) {
+      const waitSeconds = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+      throw tooManyRequests(`Too many failed attempts. Try again in ${waitSeconds} seconds.`);
+    }
     const verified = verifyPasscodeRecord(
       credentials.passcode,
       doc.passcodeSalt,
@@ -270,8 +385,23 @@ async function authenticateBlobLearner(credentials, options = {}) {
       doc.passcodeAlgo || LEGACY_PASSCODE_ALGO
     );
     if (!verified.ok) {
-      return { ok: false, status: 401, payload: { ok: false, message: "That passcode does not match this learner." } };
+      recordLoginFailure(options.request, credentials.slug);
+      doc.failedAttempts = Math.max(0, Number(doc.failedAttempts) || 0) + 1;
+      const lockSeconds = doc.failedAttempts >= 5 ? Math.min(900, 2 ** Math.min(9, doc.failedAttempts - 4)) : 0;
+      doc.lockedUntil = lockSeconds ? new Date(Date.now() + lockSeconds * 1000).toISOString() : "";
+      await writeBlobLearnerDoc(pathname, doc, etag);
+      return {
+        ok: false,
+        status: 401,
+        payload: {
+          ok: false,
+          message: "That passcode does not match this learner."
+        }
+      };
     }
+    clearLoginFailures(options.request, credentials.slug);
+    doc.failedAttempts = 0;
+    doc.lockedUntil = "";
     if (verified.needsUpgrade) {
       const pass = makePasscodeRecord(credentials.passcode);
       doc.passcodeSalt = pass.salt;
@@ -282,7 +412,7 @@ async function authenticateBlobLearner(credentials, options = {}) {
   }
   doc.playerName = credentials.playerName;
   doc.playerSlug = credentials.slug;
-  await writeBlobLearnerDoc(pathname, doc);
+  await writeBlobLearnerDoc(pathname, doc, etag);
   return {
     ok: true,
     storage: "blob",
@@ -291,7 +421,7 @@ async function authenticateBlobLearner(credentials, options = {}) {
       player_slug: doc.playerSlug,
       id: null
     },
-    blob: { pathname, doc },
+    blob: { pathname, doc, etag },
     created,
     upgraded
   };
@@ -300,7 +430,11 @@ async function authenticateBlobLearner(credentials, options = {}) {
 async function authenticateLearner(body, options = {}) {
   const credentials = validateCredentials(body);
   if (credentials.error) {
-    return { ok: false, status: 400, payload: { ok: false, message: credentials.error } };
+    return {
+      ok: false,
+      status: 400,
+      payload: { ok: false, message: credentials.error }
+    };
   }
   const pool = getPool();
   if (pool) return await authenticatePostgresLearner(pool, credentials, options);
@@ -321,8 +455,19 @@ function accountPayload(auth) {
     playerName: auth.account?.player_name || "",
     playerSlug: auth.account?.player_slug || "",
     created: !!auth.created,
-    upgraded: !!auth.upgraded
+    upgraded: !!auth.upgraded,
+    sessionToken: issueSessionToken(auth)
   };
+}
+
+function safeEqualText(a, b) {
+  const actual = createHash("sha256")
+    .update(String(a || ""))
+    .digest();
+  const expected = createHash("sha256")
+    .update(String(b || ""))
+    .digest();
+  return timingSafeEqual(actual, expected);
 }
 
 function getAdminKey() {
@@ -332,7 +477,8 @@ function getAdminKey() {
 async function resetPostgresPasscode(pool, credentials) {
   await ensureLearnerSchema(pool);
   const pass = makePasscodeRecord(credentials.passcode);
-  const result = await pool.query(`
+  const result = await pool.query(
+    `
     INSERT INTO flashcard_accounts (player_slug, player_name, passcode_salt, passcode_hash, passcode_algo)
     VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (player_slug) DO UPDATE SET
@@ -342,23 +488,29 @@ async function resetPostgresPasscode(pool, credentials) {
       passcode_algo = EXCLUDED.passcode_algo,
       updated_at = NOW()
     RETURNING *
-  `, [credentials.slug, credentials.playerName, pass.salt, pass.hash, pass.algo]);
+  `,
+    [credentials.slug, credentials.playerName, pass.salt, pass.hash, pass.algo]
+  );
   return result.rows[0] || null;
 }
 
 async function resetBlobPasscode(credentials) {
-  const { pathname, doc } = await readBlobLearnerDoc(credentials.playerName, credentials.slug, credentials.passcode);
+  const { pathname, doc, etag } = await readBlobLearnerDoc(
+    credentials.playerName,
+    credentials.slug,
+    credentials.passcode
+  );
   const pass = makePasscodeRecord(credentials.passcode);
   doc.playerName = credentials.playerName;
   doc.playerSlug = credentials.slug;
   doc.passcodeSalt = pass.salt;
   doc.passcodeHash = pass.hash;
   doc.passcodeAlgo = pass.algo;
-  await writeBlobLearnerDoc(pathname, doc);
+  await writeBlobLearnerDoc(pathname, doc, etag);
   return doc;
 }
 
-async function resetLearnerPasscode(body) {
+async function resetLearnerPasscode(body, options = {}) {
   const adminKey = getAdminKey();
   if (!adminKey) {
     return {
@@ -371,15 +523,37 @@ async function resetLearnerPasscode(body) {
       }
     };
   }
-  if (String(body?.adminKey || "") !== adminKey) {
-    return { ok: false, status: 401, payload: { ok: false, message: "Admin key is not valid." } };
+  const resetRateKey = `admin-reset:${playerSlug(body?.playerName || "unknown")}`;
+  assertLoginAllowed(options.request, resetRateKey);
+  if (!safeEqualText(body?.adminKey, adminKey)) {
+    recordLoginFailure(options.request, resetRateKey);
+    return {
+      ok: false,
+      status: 401,
+      payload: { ok: false, message: "Admin key is not valid." }
+    };
   }
+  clearLoginFailures(options.request, resetRateKey);
   const credentials = validateCredentials({
     playerName: body?.playerName,
     passcode: body?.newPasscode || body?.passcode
   });
   if (credentials.error) {
-    return { ok: false, status: 400, payload: { ok: false, message: credentials.error } };
+    return {
+      ok: false,
+      status: 400,
+      payload: { ok: false, message: credentials.error }
+    };
+  }
+  if (credentials.passcode.length < MIN_NEW_PASSCODE_LENGTH) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        ok: false,
+        message: `New passcodes must be at least ${MIN_NEW_PASSCODE_LENGTH} characters.`
+      }
+    };
   }
   const targets = [];
   const pool = getPool();
