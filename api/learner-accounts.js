@@ -500,13 +500,18 @@ async function resetBlobPasscode(credentials) {
     credentials.slug,
     credentials.passcode
   );
+  resetBlobLearnerDoc(doc, credentials);
+  await writeBlobLearnerDoc(pathname, doc, etag);
+  return doc;
+}
+
+function resetBlobLearnerDoc(doc, credentials) {
   const pass = makePasscodeRecord(credentials.passcode);
   doc.playerName = credentials.playerName;
   doc.playerSlug = credentials.slug;
   doc.passcodeSalt = pass.salt;
   doc.passcodeHash = pass.hash;
   doc.passcodeAlgo = pass.algo;
-  await writeBlobLearnerDoc(pathname, doc, etag);
   return doc;
 }
 
@@ -605,5 +610,6 @@ module.exports = {
   accountPayload,
   readBlobLearnerDoc,
   writeBlobLearnerDoc,
+  resetBlobLearnerDoc,
   resetLearnerPasscode
 };

@@ -1,0 +1,41 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { resetBlobLearnerDoc } = require("../api/learner-accounts");
+
+test("passcode recovery preserves learner progress and unrelated account data", () => {
+  const cards = {
+    "hablar::present::yo": {
+      reps: 9,
+      lapses: 1,
+      lastReviewedAt: 123456
+    }
+  };
+  const doc = {
+    version: "learner-account-v2",
+    playerName: "Scott",
+    playerSlug: "scott",
+    passcodeSalt: "old-salt",
+    passcodeHash: "old-hash",
+    passcodeAlgo: "sha256",
+    cards,
+    createdAt: "2026-07-10T12:00:00.000Z",
+    customField: "keep-me"
+  };
+
+  const result = resetBlobLearnerDoc(doc, {
+    playerName: "Scott",
+    slug: "scott",
+    passcode: "a-new-secure-passcode"
+  });
+
+  assert.equal(result, doc);
+  assert.deepEqual(result.cards, cards);
+  assert.equal(result.createdAt, "2026-07-10T12:00:00.000Z");
+  assert.equal(result.customField, "keep-me");
+  assert.equal(result.playerSlug, "scott");
+  assert.equal(result.passcodeAlgo, "pbkdf2-sha256");
+  assert.notEqual(result.passcodeSalt, "old-salt");
+  assert.notEqual(result.passcodeHash, "old-hash");
+});

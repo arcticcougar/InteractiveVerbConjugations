@@ -5092,7 +5092,56 @@ function renderFlashcardAccountControls(playerName, passcode = "") {
         >
       </label>
       <div class="${statusClass}" data-flashcard-account-status role="status" aria-live="polite">${escapeHtml(message)}</div>
-      ${signedIn ? `<button type="button" class="practiceSecondaryBtn learnerSwitchBtn" data-learner-logout>Switch learner</button>` : ""}
+      <div class="learnerAccountActions">
+        ${signedIn
+          ? `<button type="button" class="practiceSecondaryBtn learnerSwitchBtn" data-learner-logout>Switch learner</button>`
+          : `<button type="button" class="practiceSecondaryBtn learnerRecoveryBtn" data-learner-recovery-toggle aria-expanded="false">Forgot passcode?</button>`}
+      </div>
+      <div class="learnerRecoveryPanel" data-learner-recovery-panel hidden>
+        <div class="learnerRecoveryIntro">
+          <strong>Owner account recovery</strong>
+          <span>Set a new learner passcode without deleting progress or leaderboard scores.</span>
+        </div>
+        <label class="practiceField">
+          <span>Owner recovery key</span>
+          <input
+            class="practiceTextInput"
+            type="password"
+            data-learner-recovery-key
+            placeholder="Enter the separate owner key"
+            maxlength="256"
+            autocomplete="off"
+            spellcheck="false"
+          >
+        </label>
+        <label class="practiceField">
+          <span>New passcode</span>
+          <input
+            class="practiceTextInput"
+            type="password"
+            data-learner-new-passcode
+            placeholder="At least 8 characters"
+            minlength="8"
+            maxlength="64"
+            autocomplete="new-password"
+            spellcheck="false"
+          >
+        </label>
+        <label class="practiceField">
+          <span>Confirm new passcode</span>
+          <input
+            class="practiceTextInput"
+            type="password"
+            data-learner-confirm-passcode
+            placeholder="Enter it again"
+            minlength="8"
+            maxlength="64"
+            autocomplete="new-password"
+            spellcheck="false"
+          >
+        </label>
+        <button type="button" class="practiceActionBtn learnerRecoverySubmit" data-learner-recovery-submit>Reset passcode</button>
+      </div>
     </div>
   `;
 }
@@ -8037,6 +8086,75 @@ async function authenticateLearnerAccountOnline(setup, options = {}) {
   }
 }
 
+async function recoverLearnerPasscodeOnline(options = {}) {
+  const playerName = sanitizePracticePlayerName(getPracticePlayerNameFromModal());
+  const recoveryKey = String(document.querySelector("#practiceModal [data-learner-recovery-key]")?.value || "").trim();
+  const newPasscode = sanitizeFlashcardPasscode(document.querySelector("#practiceModal [data-learner-new-passcode]")?.value || "");
+  const confirmedPasscode = sanitizeFlashcardPasscode(document.querySelector("#practiceModal [data-learner-confirm-passcode]")?.value || "");
+  if (!playerName) {
+    alert("Choose the learner whose passcode you want to reset.");
+    return false;
+  }
+  if (!recoveryKey) {
+    alert("Enter the separate owner recovery key.");
+    document.querySelector("#practiceModal [data-learner-recovery-key]")?.focus();
+    return false;
+  }
+  if (newPasscode.length < 8) {
+    alert("Your new passcode must contain at least 8 characters.");
+    document.querySelector("#practiceModal [data-learner-new-passcode]")?.focus();
+    return false;
+  }
+  if (newPasscode !== confirmedPasscode) {
+    alert("The two new passcodes do not match.");
+    document.querySelector("#practiceModal [data-learner-confirm-passcode]")?.focus();
+    return false;
+  }
+  updateFlashcardAccountDomStatus("syncing", `Resetting ${playerName}'s passcode...`);
+  try {
+    const data = await window.IVC_API.post("/api/learner-account", {
+      action: "reset-passcode",
+      playerName,
+      adminKey: recoveryKey,
+      newPasscode
+    });
+    if (data.configured === false) {
+      throw new Error(data.message || "Owner account recovery is not configured.");
+    }
+    clearFlashcardPasscode(playerName);
+    const signedIn = await authenticateLearnerAccountOnline({ playerName, passcode: newPasscode }, { alert: false });
+    if (!signedIn) throw new Error("The passcode changed, but automatic sign-in failed. Sign in with the new passcode.");
+    setFlashcardAccountStatus("synced", `Passcode reset for ${playerName}. Existing progress and leaderboard scores were preserved.`, {
+      playerName,
+      passcode: "",
+      authenticated: true
+    });
+    updateFlashcardAccountDomStatus("synced", PRACTICE_STATE.flashcardAccount.message);
+    const passcodeInput = document.querySelector("#practiceModal [data-flashcard-passcode]");
+    if (passcodeInput) passcodeInput.value = "";
+    document.querySelectorAll("#practiceModal [data-learner-recovery-key], #practiceModal [data-learner-new-passcode], #practiceModal [data-learner-confirm-passcode]").forEach(input => {
+      input.value = "";
+    });
+    const panel = document.querySelector("#practiceModal [data-learner-recovery-panel]");
+    if (panel) panel.hidden = true;
+    const toggle = document.querySelector("#practiceModal [data-learner-recovery-toggle]");
+    if (toggle) {
+      toggle.textContent = "Forgot passcode?";
+      toggle.setAttribute("aria-expanded", "false");
+    }
+    return true;
+  } catch (err) {
+    const message = err?.message || "The learner passcode could not be reset.";
+    setFlashcardAccountStatus("error", message, {
+      playerName,
+      authenticated: false
+    });
+    updateFlashcardAccountDomStatus("error", message);
+    if (options.alert !== false) alert(message);
+    return false;
+  }
+}
+
 function updateFlashcardAccountDomStatus(status, message) {
   const el = document.querySelector("#practiceModal [data-flashcard-account-status]");
   if (!el) return;
@@ -9960,6 +10078,17 @@ function bindPracticeModalInteractions() {
         skipIntroOnStart: PRACTICE_STATE.setupSkipsIntro
       });
     }
+  });
+  modal.querySelector("[data-learner-recovery-toggle]")?.addEventListener("click", (event) => {
+    const panel = modal.querySelector("[data-learner-recovery-panel]");
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    event.currentTarget.textContent = panel.hidden ? "Forgot passcode?" : "Cancel recovery";
+    event.currentTarget.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) modal.querySelector("[data-learner-recovery-key]")?.focus();
+  });
+  modal.querySelector("[data-learner-recovery-submit]")?.addEventListener("click", () => {
+    recoverLearnerPasscodeOnline();
   });
   modal.querySelector("[data-flashcard-profile-refresh]")?.addEventListener("click", refreshFlashcardProfile);
   modal.querySelectorAll("input[data-flashcard-deck]").forEach(input => {

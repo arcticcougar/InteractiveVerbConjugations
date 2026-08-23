@@ -145,6 +145,8 @@ npm run migrate
 
 Existing learner passcodes of four or more characters remain valid. New learners and passcode resets require at least eight characters.
 
+Set `LEARNER_ADMIN_KEY` in each deployed environment where owner account recovery should be available. A learner can then choose **Forgot passcode?** in the app and enter that separate owner key plus a new passcode. Recovery updates only the learner account's passcode record; flashcard progress and leaderboard attempts are preserved. Keep the owner key outside Git and separate from learner passcodes.
+
 Online score timing is measured from a signed server-issued attempt token. Hint and mistake counters remain visible but are not leaderboard tie-breakers because they cannot be independently verified by the server.
 
 Typical release flow:

@@ -1654,6 +1654,44 @@
     align-self: end;
     white-space: nowrap;
   }
+  .learnerAccountActions {
+    display: flex;
+    align-items: end;
+  }
+  .learnerRecoveryBtn {
+    min-height: 34px;
+    white-space: nowrap;
+  }
+  .learnerRecoveryPanel {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(150px, 1fr)) max-content;
+    gap: 10px;
+    align-items: end;
+    padding: 12px;
+    border: 1px solid var(--pill-border);
+    border-radius: 10px;
+    background: rgb(0 0 0 / 10%);
+  }
+  .learnerRecoveryPanel[hidden] {
+    display: none;
+  }
+  .learnerRecoveryIntro {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 3px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .learnerRecoveryIntro strong {
+    color: var(--text);
+    font-size: 13px;
+  }
+  .learnerRecoverySubmit {
+    min-height: 34px;
+    white-space: nowrap;
+  }
   .practiceColumns {
     display: grid;
     grid-template-columns: max-content max-content;
@@ -2950,6 +2988,9 @@
     .flashcardAccountControls {
       grid-template-columns: 1fr;
     }
+    .learnerRecoveryPanel {
+      grid-template-columns: 1fr;
+    }
     .infinitiveGameResultGrid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -3996,6 +4037,6 @@ window.addEventListener("resize", () => {
 <script src="core_notes_overrides.js"></script>
 <script src="core_notes_manual_fixes.js"></script>
 <script src="practice-challenges.js?v=paper-workbook-qc-1"></script>
-<script src="interactive_verbs_app.js?v=signed-attempts-1"></script>
+<script src="interactive_verbs_app.js?v=account-recovery-1"></script>
 </body>
 </html>
