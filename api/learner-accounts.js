@@ -398,7 +398,7 @@ async function authenticateBlobLearner(credentials, options = {}) {
       doc.failedAttempts = Math.max(0, Number(doc.failedAttempts) || 0) + 1;
       const lockSeconds = doc.failedAttempts >= 5 ? Math.min(900, 2 ** Math.min(9, doc.failedAttempts - 4)) : 0;
       doc.lockedUntil = lockSeconds ? new Date(Date.now() + lockSeconds * 1000).toISOString() : "";
-      await writeBlobLearnerDoc(pathname, doc, etag);
+      await writeBlobLearnerDoc(pathname, doc, etag, { unconditional: true });
       return {
         ok: false,
         status: 401,
@@ -421,7 +421,7 @@ async function authenticateBlobLearner(credentials, options = {}) {
   }
   doc.playerName = credentials.playerName;
   doc.playerSlug = credentials.slug;
-  await writeBlobLearnerDoc(pathname, doc, etag);
+  await writeBlobLearnerDoc(pathname, doc, etag, { unconditional: !created });
   return {
     ok: true,
     storage: "blob",
@@ -523,6 +523,8 @@ function resetBlobLearnerDoc(doc, credentials) {
   doc.passcodeSalt = pass.salt;
   doc.passcodeHash = pass.hash;
   doc.passcodeAlgo = pass.algo;
+  doc.failedAttempts = 0;
+  doc.lockedUntil = "";
   return doc;
 }
 
@@ -581,6 +583,7 @@ async function resetLearnerPasscode(body, options = {}) {
     await resetBlobPasscode(credentials);
     targets.push("blob");
   }
+  clearLoginFailures(options.request, credentials.slug);
   if (!targets.length) {
     return {
       ok: false,

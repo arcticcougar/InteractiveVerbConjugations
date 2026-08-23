@@ -22,4 +22,5 @@ test("the reset endpoint remains protected by a separate environment key", () =>
   assert.match(accounts, /process\.env\.LEARNER_ADMIN_KEY/);
   assert.match(accounts, /safeEqualText\(body\?\.adminKey, adminKey\)/);
   assert.match(accounts, /resetBlobLearnerDoc\(doc, credentials\)/);
+  assert.match(accounts, /writeBlobLearnerDoc\(pathname, doc, etag, \{ unconditional: !created \}\)/);
 });

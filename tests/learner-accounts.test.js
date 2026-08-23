@@ -39,6 +39,8 @@ test("passcode recovery preserves learner progress and unrelated account data", 
     passcodeSalt: "old-salt",
     passcodeHash: "old-hash",
     passcodeAlgo: "sha256",
+    failedAttempts: 5,
+    lockedUntil: "2099-01-01T00:00:00.000Z",
     cards,
     createdAt: "2026-07-10T12:00:00.000Z",
     customField: "keep-me"
@@ -58,4 +60,6 @@ test("passcode recovery preserves learner progress and unrelated account data", 
   assert.equal(result.passcodeAlgo, "pbkdf2-sha256");
   assert.notEqual(result.passcodeSalt, "old-salt");
   assert.notEqual(result.passcodeHash, "old-hash");
+  assert.equal(result.failedAttempts, 0);
+  assert.equal(result.lockedUntil, "");
 });
