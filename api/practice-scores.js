@@ -2,43 +2,67 @@
 
 const fs = require("fs");
 const path = require("path");
-const { createHash, randomUUID } = require("crypto");
+const { createHash } = require("crypto");
 const learnerAccounts = require("./learner-accounts");
+const IVC_TEXT = require("../shared-normalization");
+const { json, badRequest, methodNotAllowed, readJsonBody, sendError } = require("./http-utils");
+const { issueAttemptToken, verifyAttemptToken } = require("./auth-tokens");
+const immutableAttempts = require("./blob-attempt-store");
 const PRACTICE_CHALLENGES = require("../practice-challenges.js");
 const SUPPLEMENTAL_VERBS = require("../supplemental-verbs.js");
 
 const TENSE_SELECTION_ALL_KEYS = [
-  "gerund", "participle",
-  "1", "2", "3", "4", "5", "6", "7",
-  "8", "9", "10", "11", "12", "13", "14",
+  "gerund",
+  "participle",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "10",
+  "11",
+  "12",
+  "13",
+  "14",
   "imperative"
 ];
 const TENSE_SELECTION_SET = new Set(TENSE_SELECTION_ALL_KEYS);
 const SCORE_VERSION = "practice-score-v1";
 const MAX_VERBS = 3;
 const MAX_INPUTS = 240;
-const MAX_DURATION_MS = 4 * 60 * 60 * 1000;
 const MAX_BLOB_ATTEMPTS_PER_BOARD = 1000;
 const MAX_COMBINED_LEADERBOARD_ENTRIES = 50;
 const MAX_COMBINED_ATTEMPTS_TO_SCAN = 5000;
 const DIFFICULTY_ORDER = [
-  "1", "gerund", "participle", "3", "4", "2", "imperative",
-  "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"
+  "1",
+  "gerund",
+  "participle",
+  "3",
+  "4",
+  "2",
+  "imperative",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "10",
+  "11",
+  "12",
+  "13",
+  "14"
 ];
 const DIFFICULTY_MULTIPLIERS = new Map(DIFFICULTY_ORDER.map((key, idx) => [key, 1 + idx * 0.1]));
 
 let DATA_CACHE = null;
 let POOL = null;
-let SCHEMA_READY = false;
-
-function json(res, status, payload) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(payload));
-}
 
 function cleanText(input) {
-  return (input || "").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+  return IVC_TEXT.cleanText(input);
 }
 
 function normalizeForMatch(s) {
@@ -50,7 +74,7 @@ function normalizeForMatch(s) {
 }
 
 function normalize(s) {
-  return (s || "").toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  return IVC_TEXT.normalizeSearchText(s);
 }
 
 function getDisplayVerbNumber(verb) {
@@ -119,14 +143,17 @@ function roundScore(value) {
 function parseImperativeLines(lines) {
   const cleaned = (lines || []).map(line => cleanText(line)).filter(Boolean);
   const pairParts = cleaned[1]
-    ? cleaned[1].split(/\s+(?=[^\s;]+;\s*no\s+)/).map(part => part.trim()).filter(Boolean)
+    ? cleaned[1]
+        .split(/\s+(?=[^\s;]+;\s*no\s+)/)
+        .map(part => part.trim())
+        .filter(Boolean)
     : [];
   const lowerMatch = cleaned[2] ? cleaned[2].match(/^(.*\S)\s+(\S+)$/) : null;
   return {
     nosotros: cleaned[0] ? cleaned[0].replace(/^[-\u2014]\s*/, "").trim() : "",
     tu: pairParts[0] || "",
     vosotros: pairParts[1] || "",
-    usted: lowerMatch ? lowerMatch[1].trim() : (cleaned[2] || ""),
+    usted: lowerMatch ? lowerMatch[1].trim() : cleaned[2] || "",
     ustedes: lowerMatch ? lowerMatch[2].trim() : ""
   };
 }
@@ -193,11 +220,10 @@ function getData() {
     const dataPath = path.join(process.cwd(), "verbs-data.json");
     const rows = JSON.parse(fs.readFileSync(dataPath, "utf8"));
     const rowNames = new Set(rows.map(verb => normalize(verb.infinitive || "")));
-    const supplementalRows = (Array.isArray(SUPPLEMENTAL_VERBS) ? SUPPLEMENTAL_VERBS : [])
-      .filter(verb => {
-        const key = normalize(verb?.infinitive || "");
-        return key && !rowNames.has(key);
-      });
+    const supplementalRows = (Array.isArray(SUPPLEMENTAL_VERBS) ? SUPPLEMENTAL_VERBS : []).filter(verb => {
+      const key = normalize(verb?.infinitive || "");
+      return key && !rowNames.has(key);
+    });
     const allRows = rows.concat(supplementalRows);
     DATA_CACHE = {
       byCoreKey: new Map(allRows.map(verb => [`core:${Number(verb.id)}`, verb]))
@@ -214,54 +240,44 @@ function sanitizePlayerName(name) {
     .trim();
 }
 
-function sanitizeAttemptId(value) {
-  const cleaned = String(value || "").replace(/[^\w:-]/g, "").slice(0, 80);
-  return cleaned || randomUUID();
-}
-
 function normalizeVerbKeys(value) {
-  const source = Array.isArray(value)
-    ? value
-    : String(value || "").split(",");
+  const source = Array.isArray(value) ? value : String(value || "").split(",");
   const keys = source.map(key => String(key || "").trim()).filter(Boolean);
-  if (!keys.length || keys.length > MAX_VERBS) throw new Error("Select one to three verbs.");
-  if (new Set(keys).size !== keys.length) throw new Error("Duplicate verbs are not allowed.");
+  if (!keys.length || keys.length > MAX_VERBS) throw badRequest("Select one to three verbs.");
+  if (new Set(keys).size !== keys.length) throw badRequest("Duplicate verbs are not allowed.");
   keys.forEach(key => {
     if (!/^core:\d+$/.test(key)) {
-      throw new Error("Online scoring currently supports core verbs only.");
+      throw badRequest("Online scoring currently supports core verbs only.");
     }
   });
   return keys;
 }
 
 function normalizeSelectedKeys(value) {
-  const source = Array.isArray(value)
-    ? value
-    : String(value || "").split(",");
+  const source = Array.isArray(value) ? value : String(value || "").split(",");
   const set = new Set(source.map(key => String(key || "").trim()).filter(key => TENSE_SELECTION_SET.has(key)));
   const keys = TENSE_SELECTION_ALL_KEYS.filter(key => set.has(key));
-  if (!keys.length) throw new Error("Select at least one tense or form.");
+  if (!keys.length) throw badRequest("Select at least one tense or form.");
   return keys;
 }
 
 function normalizeOptionalVerbKeys(value) {
-  const source = Array.isArray(value)
-    ? value
-    : String(value || "").split(",");
+  const source = Array.isArray(value) ? value : String(value || "").split(",");
   const keys = source.map(key => String(key || "").trim()).filter(Boolean);
   return keys.length ? normalizeVerbKeys(keys) : [];
 }
 
 function normalizeOptionalSelectedKeys(value) {
-  const source = Array.isArray(value)
-    ? value
-    : String(value || "").split(",");
+  const source = Array.isArray(value) ? value : String(value || "").split(",");
   const keys = source.map(key => String(key || "").trim()).filter(Boolean);
   return keys.length ? normalizeSelectedKeys(keys) : [];
 }
 
 function canonicalKeyList(keys) {
-  return [...(keys || [])].map(key => String(key || "")).filter(Boolean).sort();
+  return [...(keys || [])]
+    .map(key => String(key || ""))
+    .filter(Boolean)
+    .sort();
 }
 
 function sameKeySet(a, b) {
@@ -286,17 +302,13 @@ function resolveVerbs(verbKeys) {
   const { byCoreKey } = getData();
   return verbKeys.map(key => {
     const verb = byCoreKey.get(key);
-    if (!verb) throw new Error(`Could not find ${key}.`);
+    if (!verb) throw badRequest(`Could not find ${key}.`);
     return { key, verb };
   });
 }
 
 function buildLeaderboardKey(verbKeys, selectedKeys) {
-  return [
-    SCORE_VERSION,
-    `verbs:${[...verbKeys].sort().join(",")}`,
-    `tenses:${selectedKeys.join(",")}`
-  ].join("|");
+  return [SCORE_VERSION, `verbs:${[...verbKeys].sort().join(",")}`, `tenses:${selectedKeys.join(",")}`].join("|");
 }
 
 function summarizeAttempt(payload) {
@@ -304,7 +316,7 @@ function summarizeAttempt(payload) {
   const selectedKeys = normalizeSelectedKeys(payload.selectedKeys);
   const verbs = resolveVerbs(verbKeys);
   const inputs = payload.inputs && typeof payload.inputs === "object" ? payload.inputs : {};
-  if (Object.keys(inputs).length > MAX_INPUTS) throw new Error("Too many answers submitted.");
+  if (Object.keys(inputs).length > MAX_INPUTS) throw badRequest("Too many answers submitted.");
 
   const summary = {
     correct: 0,
@@ -371,7 +383,7 @@ function summarizeAttempt(payload) {
   summary.weightedPercent = summary.weightedTotal
     ? Math.round((summary.weightedPoints / summary.weightedTotal) * 100)
     : 0;
-  if (!summary.total) throw new Error("No scorable forms were submitted.");
+  if (!summary.total) throw badRequest("No scorable forms were submitted.");
 
   return {
     verbKeys,
@@ -445,17 +457,6 @@ async function readBlobLeaderboard(leaderboardKey) {
   }
 }
 
-async function writeBlobLeaderboard(pathname, doc) {
-  const { put } = require("@vercel/blob");
-  const options = {
-    access: "private",
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 60
-  };
-  return await put(pathname, JSON.stringify(doc), options);
-}
-
 function compareRankableAttempts(a, b) {
   const aPoints = Number(a.summary?.points) || 0;
   const bPoints = Number(b.summary?.points) || 0;
@@ -473,7 +474,11 @@ function weightedSummaryForAttempt(attempt) {
   const summary = attempt.summary || {};
   const rawPoints = Number(summary.points) || 0;
   const rawTotal = Number(summary.total) || 0;
-  if (Number.isFinite(Number(summary.weightedPoints)) && Number.isFinite(Number(summary.weightedTotal)) && Number(summary.weightedTotal) > 0) {
+  if (
+    Number.isFinite(Number(summary.weightedPoints)) &&
+    Number.isFinite(Number(summary.weightedTotal)) &&
+    Number(summary.weightedTotal) > 0
+  ) {
     const weightedPoints = roundScore(summary.weightedPoints);
     const weightedTotal = roundScore(summary.weightedTotal);
     return {
@@ -565,12 +570,14 @@ function challengeForAttempt(attempt) {
     challengeVerbNamesForAttempt(attempt),
     normalizeOptionalSelectedKeys(attempt.selectedKeys || [])
   );
-  return challenge ? {
-    program: PRACTICE_CHALLENGES.PROGRAM_LABEL,
-    week: challenge.week,
-    label: PRACTICE_CHALLENGES.label(challenge),
-    focus: challenge.focus
-  } : null;
+  return challenge
+    ? {
+        program: PRACTICE_CHALLENGES.PROGRAM_LABEL,
+        week: challenge.week,
+        label: PRACTICE_CHALLENGES.label(challenge),
+        focus: challenge.focus
+      }
+    : null;
 }
 
 function mapCombinedAttempt(attempt, rank) {
@@ -578,7 +585,6 @@ function mapCombinedAttempt(attempt, rank) {
   const challenge = challengeForAttempt(attempt);
   return {
     rank,
-    attemptId: attempt.attemptId || "",
     playerName: attempt.playerName || "",
     weightedPoints: weighted.points,
     weightedTotal: weighted.total,
@@ -670,7 +676,9 @@ function buildStoredAttempt({ attemptId, playerName, scored, durationMs, started
 
 async function getBlobLeaderboard(leaderboardKey, attemptId = "") {
   const { doc } = await readBlobLeaderboard(leaderboardKey);
-  return rankedBlobLeaderboard(doc, attemptId);
+  const immutable = await immutableAttempts.readBoardAttempts("practice", leaderboardKey, MAX_BLOB_ATTEMPTS_PER_BOARD);
+  const attempts = [...new Map([...doc.attempts, ...immutable].map(attempt => [attempt.attemptId, attempt])).values()];
+  return rankedBlobLeaderboard({ ...doc, attempts }, attemptId);
 }
 
 async function readAllBlobAttempts() {
@@ -686,7 +694,10 @@ async function readAllBlobAttempts() {
     for (const blob of page.blobs || []) {
       if (attempts.length >= MAX_COMBINED_ATTEMPTS_TO_SCAN) break;
       try {
-        const result = await get(blob.pathname, { access: "private", useCache: false });
+        const result = await get(blob.pathname, {
+          access: "private",
+          useCache: false
+        });
         if (!result || result.statusCode !== 200) continue;
         const text = await streamToText(result.stream);
         const parsed = text ? JSON.parse(text) : null;
@@ -698,7 +709,10 @@ async function readAllBlobAttempts() {
     }
     cursor = page.cursor;
   } while (cursor && attempts.length < MAX_COMBINED_ATTEMPTS_TO_SCAN);
-  return attempts.slice(0, MAX_COMBINED_ATTEMPTS_TO_SCAN);
+  const immutable = await immutableAttempts.readAllAttempts("practice", MAX_COMBINED_ATTEMPTS_TO_SCAN);
+  return [...new Map([...attempts, ...immutable].map(attempt => [attempt.attemptId, attempt])).values()].slice(
+    -MAX_COMBINED_ATTEMPTS_TO_SCAN
+  );
 }
 
 async function getBlobCombinedLeaderboard(filters) {
@@ -707,18 +721,8 @@ async function getBlobCombinedLeaderboard(filters) {
 }
 
 async function saveBlobScore(storedAttempt, leaderboardKey) {
-  const { pathname, doc } = await readBlobLeaderboard(leaderboardKey);
-  const existingIdx = doc.attempts.findIndex(item => item.attemptId === storedAttempt.attemptId);
-  if (existingIdx >= 0) {
-    doc.attempts[existingIdx] = storedAttempt;
-  } else {
-    doc.attempts.push(storedAttempt);
-  }
-  doc.attempts = doc.attempts
-    .sort(compareRankableAttempts)
-    .slice(0, MAX_BLOB_ATTEMPTS_PER_BOARD);
-  await writeBlobLeaderboard(pathname, doc);
-  return rankedBlobLeaderboard(doc, storedAttempt.attemptId);
+  await immutableAttempts.appendAttempt("practice", leaderboardKey, storedAttempt);
+  return await getBlobLeaderboard(leaderboardKey, storedAttempt.attemptId);
 }
 
 function getPool() {
@@ -735,51 +739,6 @@ function getPool() {
   return POOL;
 }
 
-async function ensureSchema(pool) {
-  if (SCHEMA_READY) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS practice_scores (
-      id BIGSERIAL PRIMARY KEY,
-      attempt_id TEXT NOT NULL UNIQUE,
-      leaderboard_key TEXT NOT NULL,
-      player_name TEXT NOT NULL,
-      verb_keys JSONB NOT NULL,
-      verb_labels JSONB NOT NULL,
-      selected_keys JSONB NOT NULL,
-      score_points INTEGER NOT NULL,
-      score_total INTEGER NOT NULL,
-      score_percent INTEGER NOT NULL,
-      score_weighted_points REAL,
-      score_weighted_total REAL,
-      score_weighted_percent INTEGER,
-      correct INTEGER NOT NULL,
-      accent_warning INTEGER NOT NULL,
-      incorrect INTEGER NOT NULL,
-      empty INTEGER NOT NULL,
-      duration_ms INTEGER NOT NULL,
-      started_at TIMESTAMPTZ,
-      submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      app_version TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_practice_scores_leaderboard
-      ON practice_scores (leaderboard_key, score_points DESC, duration_ms ASC, submitted_at ASC);
-    ALTER TABLE practice_scores ADD COLUMN IF NOT EXISTS score_weighted_points REAL;
-    ALTER TABLE practice_scores ADD COLUMN IF NOT EXISTS score_weighted_total REAL;
-    ALTER TABLE practice_scores ADD COLUMN IF NOT EXISTS score_weighted_percent INTEGER;
-  `);
-  SCHEMA_READY = true;
-}
-
-function normalizeDurationMs(value) {
-  const n = Math.round(Number(value) || 0);
-  return Math.max(0, Math.min(n, MAX_DURATION_MS));
-}
-
-function normalizeTimestamp(value) {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
-
 function mapLeaderboardRow(row, attemptId) {
   return {
     rank: Number(row.rank) || 0,
@@ -794,7 +753,8 @@ function mapLeaderboardRow(row, attemptId) {
 }
 
 async function getLeaderboard(pool, leaderboardKey, attemptId = "") {
-  const rowsResult = await pool.query(`
+  const rowsResult = await pool.query(
+    `
     WITH ranked AS (
       SELECT
         attempt_id,
@@ -814,7 +774,9 @@ async function getLeaderboard(pool, leaderboardKey, attemptId = "") {
     FROM ranked
     WHERE rank <= 10 OR attempt_id = $2
     ORDER BY rank ASC, submitted_at ASC
-  `, [leaderboardKey, attemptId]);
+  `,
+    [leaderboardKey, attemptId]
+  );
   const countResult = await pool.query(
     "SELECT COUNT(*)::int AS count FROM practice_scores WHERE leaderboard_key = $1",
     [leaderboardKey]
@@ -869,7 +831,8 @@ function storedAttemptFromRow(row) {
 }
 
 async function getCombinedLeaderboard(pool, filters) {
-  const rowsResult = await pool.query(`
+  const rowsResult = await pool.query(
+    `
     SELECT
       attempt_id,
       player_name,
@@ -893,17 +856,14 @@ async function getCombinedLeaderboard(pool, filters) {
     FROM practice_scores
     ORDER BY submitted_at DESC
     LIMIT $1
-  `, [MAX_COMBINED_ATTEMPTS_TO_SCAN]);
+  `,
+    [MAX_COMBINED_ATTEMPTS_TO_SCAN]
+  );
   return rankedCombinedLeaderboard(rowsResult.rows.map(storedAttemptFromRow), filters);
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  if (typeof req.body === "string" && req.body.trim()) return JSON.parse(req.body);
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
+  return await readJsonBody(req, { maxBytes: 2 * 1024 * 1024 });
 }
 
 async function handleGet(req, res) {
@@ -916,86 +876,103 @@ async function handleGet(req, res) {
       selectedKeys: normalizeOptionalSelectedKeys(url.searchParams.get("selectedKeys") || ""),
       challengeWeek: normalizeChallengeWeekFilter(url.searchParams.get("challengeWeek") || "")
     };
-    if (hasBlobStore()) {
-      const leaderboard = await getBlobCombinedLeaderboard(filters);
-      return json(res, 200, { ok: true, configured: true, storage: "blob", leaderboard });
-    }
     const pool = getPool();
-    if (!pool) {
+    if (pool) {
+      const leaderboard = await getCombinedLeaderboard(pool, filters);
       return json(res, 200, {
         ok: true,
-        configured: false,
-        message: "Online scores need Vercel Blob or Postgres storage configured."
+        configured: true,
+        storage: "postgres",
+        leaderboard
       });
     }
-    await ensureSchema(pool);
-    const leaderboard = await getCombinedLeaderboard(pool, filters);
-    return json(res, 200, { ok: true, configured: true, storage: "postgres", leaderboard });
-  }
-
-  const verbKeys = normalizeVerbKeys(url.searchParams.get("verbKeys") || "");
-  const selectedKeys = normalizeSelectedKeys(url.searchParams.get("selectedKeys") || "");
-  const leaderboardKey = buildLeaderboardKey(verbKeys, selectedKeys);
-  if (hasBlobStore()) {
-    const leaderboard = await getBlobLeaderboard(leaderboardKey);
-    return json(res, 200, { ok: true, configured: true, storage: "blob", leaderboard });
-  }
-  const pool = getPool();
-  if (!pool) {
+    if (hasBlobStore()) {
+      const leaderboard = await getBlobCombinedLeaderboard(filters);
+      return json(res, 200, {
+        ok: true,
+        configured: true,
+        storage: "blob",
+        leaderboard
+      });
+    }
     return json(res, 200, {
       ok: true,
       configured: false,
       message: "Online scores need Vercel Blob or Postgres storage configured."
     });
   }
-  await ensureSchema(pool);
-  const leaderboard = await getLeaderboard(pool, leaderboardKey);
-  return json(res, 200, { ok: true, configured: true, storage: "postgres", leaderboard });
+
+  const verbKeys = normalizeVerbKeys(url.searchParams.get("verbKeys") || "");
+  const selectedKeys = normalizeSelectedKeys(url.searchParams.get("selectedKeys") || "");
+  const leaderboardKey = buildLeaderboardKey(verbKeys, selectedKeys);
+  const pool = getPool();
+  if (pool) {
+    const leaderboard = await getLeaderboard(pool, leaderboardKey);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "postgres",
+      leaderboard
+    });
+  }
+  if (hasBlobStore()) {
+    const leaderboard = await getBlobLeaderboard(leaderboardKey);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "blob",
+      leaderboard
+    });
+  }
+  return json(res, 200, {
+    ok: true,
+    configured: false,
+    message: "Online scores need Vercel Blob or Postgres storage configured."
+  });
 }
 
 async function handlePost(req, res) {
   const body = await readBody(req);
   const playerName = sanitizePlayerName(body.playerName);
-  if (!playerName) throw new Error("Player name is required.");
+  if (!playerName) throw badRequest("Player name is required.");
 
-  const auth = await learnerAccounts.authenticateLearner({
-    playerName,
-    passcode: body.passcode
-  }, { create: true });
+  const auth = await learnerAccounts.authenticateLearner(
+    {
+      playerName,
+      passcode: body.passcode,
+      sessionToken: body.sessionToken
+    },
+    { create: true, request: req }
+  );
   if (!auth.ok) return json(res, auth.status, auth.payload);
 
-  const scored = summarizeAttempt(body);
-  const attemptId = sanitizeAttemptId(body.attemptId);
-  const durationMs = normalizeDurationMs(body.durationMs);
-  const startedAt = normalizeTimestamp(body.startedAt);
-  const submittedAt = normalizeTimestamp(body.submittedAt) || new Date().toISOString();
-
-  if (hasBlobStore()) {
-    const storedAttempt = buildStoredAttempt({ attemptId, playerName, scored, durationMs, startedAt, submittedAt });
-    const leaderboard = await saveBlobScore(storedAttempt, scored.leaderboardKey);
+  if (cleanText(body.action || "").toLowerCase() === "start") {
+    const verbKeys = normalizeVerbKeys(body.verbKeys);
+    const selectedKeys = normalizeSelectedKeys(body.selectedKeys);
+    resolveVerbs(verbKeys);
+    const leaderboardKey = buildLeaderboardKey(verbKeys, selectedKeys);
     return json(res, 200, {
       ok: true,
       configured: true,
-      storage: "blob",
-      scored,
       account: learnerAccounts.accountPayload(auth),
-      leaderboard
+      attempt: issueAttemptToken(auth, {
+        kind: "practice",
+        scope: leaderboardKey
+      })
     });
   }
+
+  const scored = summarizeAttempt(body);
+  const timing = verifyAttemptToken(body.attemptToken, auth, {
+    kind: "practice",
+    scope: scored.leaderboardKey
+  });
+  const { attemptId, durationMs, startedAt, submittedAt } = timing;
 
   const pool = getPool();
-
-  if (!pool) {
-    return json(res, 200, {
-      ok: true,
-      configured: false,
-      message: "Online scores need Vercel Blob or Postgres storage configured.",
-      scored
-    });
-  }
-
-  await ensureSchema(pool);
-  await pool.query(`
+  if (pool) {
+    await pool.query(
+      `
     INSERT INTO practice_scores (
       attempt_id,
       leaderboard_key,
@@ -1021,37 +998,67 @@ async function handlePost(req, res) {
       $1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
     )
     ON CONFLICT (attempt_id) DO NOTHING
-  `, [
-    attemptId,
-    scored.leaderboardKey,
-    playerName,
-    JSON.stringify(scored.verbKeys),
-    JSON.stringify(scored.verbLabels),
-    JSON.stringify(scored.selectedKeys),
-    scored.summary.points,
-    scored.summary.total,
-    scored.summary.percent,
-    scored.summary.weightedPoints,
-    scored.summary.weightedTotal,
-    scored.summary.weightedPercent,
-    scored.summary.correct,
-    scored.summary.accent_warning,
-    scored.summary.incorrect,
-    scored.summary.empty,
-    durationMs,
-    startedAt,
-    submittedAt,
-    SCORE_VERSION
-  ]);
+  `,
+      [
+        attemptId,
+        scored.leaderboardKey,
+        playerName,
+        JSON.stringify(scored.verbKeys),
+        JSON.stringify(scored.verbLabels),
+        JSON.stringify(scored.selectedKeys),
+        scored.summary.points,
+        scored.summary.total,
+        scored.summary.percent,
+        scored.summary.weightedPoints,
+        scored.summary.weightedTotal,
+        scored.summary.weightedPercent,
+        scored.summary.correct,
+        scored.summary.accent_warning,
+        scored.summary.incorrect,
+        scored.summary.empty,
+        durationMs,
+        startedAt,
+        submittedAt,
+        SCORE_VERSION
+      ]
+    );
 
-  const leaderboard = await getLeaderboard(pool, scored.leaderboardKey, attemptId);
+    const leaderboard = await getLeaderboard(pool, scored.leaderboardKey, attemptId);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "postgres",
+      scored,
+      account: learnerAccounts.accountPayload(auth),
+      leaderboard
+    });
+  }
+
+  if (hasBlobStore()) {
+    const storedAttempt = buildStoredAttempt({
+      attemptId,
+      playerName,
+      scored,
+      durationMs,
+      startedAt,
+      submittedAt
+    });
+    const leaderboard = await saveBlobScore(storedAttempt, scored.leaderboardKey);
+    return json(res, 200, {
+      ok: true,
+      configured: true,
+      storage: "blob",
+      scored,
+      account: learnerAccounts.accountPayload(auth),
+      leaderboard
+    });
+  }
+
   return json(res, 200, {
     ok: true,
-    configured: true,
-    storage: "postgres",
-    scored,
-    account: learnerAccounts.accountPayload(auth),
-    leaderboard
+    configured: false,
+    message: "Online scores need Vercel Blob or Postgres storage configured.",
+    scored
   });
 }
 
@@ -1063,11 +1070,14 @@ module.exports = async function handler(req, res) {
     }
     if (req.method === "GET") return await handleGet(req, res);
     if (req.method === "POST") return await handlePost(req, res);
-    return json(res, 405, { ok: false, message: "Method not allowed." });
+    return methodNotAllowed(res, ["GET", "POST"]);
   } catch (err) {
-    return json(res, 400, {
-      ok: false,
-      message: err?.message || "Could not process practice score."
-    });
+    return sendError(res, err, "Could not process practice score.");
   }
+};
+
+module.exports._test = {
+  buildCanonicalCellMap,
+  buildLeaderboardKey,
+  summarizeAttempt
 };

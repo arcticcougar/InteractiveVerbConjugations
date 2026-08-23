@@ -1,0 +1,8 @@
+backup2/
+node_modules/
+interactive_verbs_app.js
+verbs-data*.js
+practice-challenges.js
+core_notes_manual_fixes.js
+core_notes_overrides.js
+supplemental-verbs.js

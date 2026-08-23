@@ -72,18 +72,101 @@ EDITORIAL_MARKER_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+INLINE_SYN_ANT_RE = re.compile(r"\b(?:Syn|Ant)\.\:", re.IGNORECASE)
+MOJIBAKE_RE = re.compile(r"[ÃÂâ]")
 
 
 def normalize(text: str) -> str:
+    protected = text.lower().replace("ñ", "__enye__")
     return "".join(
         ch
-        for ch in unicodedata.normalize("NFD", text.lower())
+        for ch in unicodedata.normalize("NFD", protected)
         if unicodedata.category(ch) != "Mn"
-    )
+    ).replace("__enye__", "ñ")
 
 
 def compact(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\u00ad", "")).strip()
+
+
+def mojibake_score(text: str) -> int:
+    return sum(text.count(ch) for ch in ("Ã", "Â", "â"))
+
+
+def maybe_redecode_utf8(text: str) -> str:
+    if not text or not MOJIBAKE_RE.search(text):
+        return text
+    candidates = [text]
+    for codec in ("latin1", "cp1252"):
+        try:
+            candidates.append(text.encode(codec).decode("utf-8"))
+        except UnicodeError:
+            pass
+    return min(candidates, key=mojibake_score)
+
+
+def clean_text(text: str) -> str:
+    out = maybe_redecode_utf8(text or "")
+    out = out.replace("\u00ad", "")
+    out = re.sub(r"\s+", " ", out).strip()
+    out = re.sub(r"\s+([,.;:!?])", r"\1", out)
+    out = re.sub(r"([¿¡])\s+", r"\1", out)
+    return out.strip()
+
+
+def split_semicolon_items(text: str) -> list[str]:
+    return [clean_text(part) for part in re.split(r"\s*;\s*", clean_text(text)) if clean_text(part)]
+
+
+def split_readable_note_line(line: str) -> list[str]:
+    cleaned = clean_text(line)
+    if not cleaned:
+        return []
+
+    out: list[str] = []
+    parts = [clean_text(part) for part in re.split(r"\t+", cleaned) if clean_text(part)]
+    for part in parts:
+        if ";" in part:
+            out.extend(split_semicolon_items(part))
+            continue
+        if " / " in part and len(part) > 90:
+            split = [clean_text(x) for x in re.split(r"\s+/\s+", part) if clean_text(x)]
+            out.extend(split if len(split) > 1 else [part])
+            continue
+        if len(part) > 120:
+            sentence_split = [clean_text(x) for x in re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])", part) if clean_text(x)]
+            out.extend(sentence_split if len(sentence_split) > 1 else [part])
+            continue
+        out.append(part)
+    return out
+
+
+def dedupe_rows(rows: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        value = clean_text(row)
+        if not value:
+            continue
+        key = normalize(value)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(value)
+    return deduped
+
+
+def is_likely_editorial_note(line: str) -> bool:
+    t = normalize(clean_text(line))
+    return bool(
+        re.match(r"^an essential\b", t)
+        or re.match(r"^can'?t (find|remember)\b", t)
+        or re.match(r"^\d+\s+verb\b", t)
+        or re.match(r"^sentences using\b", t)
+        or re.match(r"^words and expressions related to (this|these) verb", t)
+        or re.match(r"^proverb(s)?\b", t)
+        or re.match(r"^[a-z]+(?:/[a-z]+)?$", t)
+    )
 
 
 def get_window() -> list[str]:
@@ -304,9 +387,41 @@ def parse_header(lines: list[str]) -> tuple[str, str, list[str], str]:
 def split_syn_ant_line(line: str) -> tuple[list[str], list[str]]:
     syn_match = re.search(r"(?:^|\s)Syn\.\:\s*(.*?)(?=\s+Ant\.\:|$)", line, re.IGNORECASE)
     ant_match = re.search(r"(?:^|\s)Ant\.\:\s*(.*)$", line, re.IGNORECASE)
-    syn = [part.strip() for part in (syn_match.group(1).split(";") if syn_match else []) if part.strip()]
-    ant = [part.strip() for part in (ant_match.group(1).split(";") if ant_match else []) if part.strip()]
+    syn = split_semicolon_items(syn_match.group(1)) if syn_match else []
+    ant = split_semicolon_items(ant_match.group(1)) if ant_match else []
     return syn, ant
+
+
+def extract_inline_syn_ant(line: str) -> tuple[str, list[str], list[str]]:
+    text = clean_text(line)
+    if not INLINE_SYN_ANT_RE.search(text):
+        return text, [], []
+
+    markers = list(re.finditer(r"\b(Syn|Ant)\.\:\s*", text, re.IGNORECASE))
+    if not markers:
+        return text, [], []
+
+    syn: list[str] = []
+    ant: list[str] = []
+    rest = clean_text(text[: markers[0].start()])
+    if rest.endswith("(") and rest.count("(") > rest.count(")"):
+        rest = clean_text(rest[:-1])
+
+    for idx, marker in enumerate(markers):
+        label = marker.group(1).lower()
+        start = marker.end()
+        end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
+        chunk = clean_text(re.sub(r"^[-–—:;\s]+", "", text[start:end]))
+        if chunk.endswith(")") and chunk.count(")") > chunk.count("("):
+            chunk = clean_text(chunk[:-1])
+        if not chunk:
+            continue
+        parts = split_semicolon_items(chunk)
+        if label == "syn":
+            syn.extend(parts)
+        elif label == "ant":
+            ant.extend(parts)
+    return rest, syn, ant
 
 
 def is_editorial_marker(line: str) -> bool:
@@ -314,21 +429,66 @@ def is_editorial_marker(line: str) -> bool:
 
 
 def parse_imperative_and_extras(lines: list[str]) -> tuple[list[str], dict[str, list[str]]]:
-    cleaned = [compact(line) for line in lines if compact(line)]
+    cleaned = [clean_text(compact(line)) for line in lines if compact(line)]
     imperative = cleaned[:3]
     extras = {"syn": [], "ant": [], "related": []}
 
     for line in cleaned[3:]:
         if is_editorial_marker(line):
             break
-        if re.search(r"(?:^|\s)(?:Syn|Ant)\.\:", line, re.IGNORECASE):
-            syn, ant = split_syn_ant_line(line)
-            extras["syn"].extend(syn)
-            extras["ant"].extend(ant)
-            break
-        extras["related"].append(line)
+        rest, syn, ant = extract_inline_syn_ant(line)
+        extras["syn"].extend(syn)
+        extras["ant"].extend(ant)
+        if rest:
+            extras["related"].append(rest)
 
     return imperative, extras
+
+
+def postprocess_record(record: dict) -> dict:
+    record["infinitive"] = clean_text(record.get("infinitive", ""))
+    record["meaning_en"] = clean_text(record.get("meaning_en", ""))
+    record["gerund"] = clean_text(record.get("gerund", ""))
+    record["past_participle"] = clean_text(record.get("past_participle", ""))
+
+    record["pattern_notes"] = dedupe_rows(
+        [
+            row
+            for line in (record.get("pattern_notes") or [])
+            for row in split_readable_note_line(line)
+        ]
+    )
+
+    record["imperative"] = [clean_text(x) for x in (record.get("imperative") or []) if clean_text(x)]
+
+    for section_name in ("simple", "compound"):
+        section = record.get(section_name) or {}
+        rebuilt: dict[str, dict[str, list[str]]] = {}
+        for tense_key, table in section.items():
+            cleaned_key = clean_text(tense_key)
+            singular = [clean_text(x) for x in (table.get("singular") or [])]
+            plural = [clean_text(x) for x in (table.get("plural") or [])]
+            rebuilt[cleaned_key] = {"singular": singular, "plural": plural}
+        record[section_name] = rebuilt
+
+    extras = record.get("extras") or {"syn": [], "ant": [], "related": []}
+    syn = [clean_text(x) for x in extras.get("syn", []) if clean_text(x)]
+    ant = [clean_text(x) for x in extras.get("ant", []) if clean_text(x)]
+    related: list[str] = []
+
+    for raw in extras.get("related", []):
+        rest, inline_syn, inline_ant = extract_inline_syn_ant(raw)
+        syn.extend(inline_syn)
+        ant.extend(inline_ant)
+        if rest and not is_likely_editorial_note(rest):
+            related.extend(split_readable_note_line(rest))
+
+    record["extras"] = {
+        "related": dedupe_rows(related),
+        "syn": dedupe_rows([item for line in syn for item in split_readable_note_line(line)]),
+        "ant": dedupe_rows([item for line in ant for item in split_readable_note_line(line)]),
+    }
+    return record
 
 
 def parse_block(block_lines: list[str]) -> dict:
@@ -368,7 +528,7 @@ def parse_block(block_lines: list[str]) -> dict:
 def build() -> list[dict]:
     window = get_window()
     spans = entry_spans(window)
-    data = [parse_block(window[start:end]) for start, end in spans]
+    data = [postprocess_record(parse_block(window[start:end])) for start, end in spans]
     if len(data) != 501:
         raise RuntimeError(f"Expected 501 entries, found {len(data)}")
     if data[0]["id"] != 1 or data[-1]["id"] != 501:

@@ -85,8 +85,9 @@ def clean_text(value: str | None) -> str:
 
 
 def normalize(value: str | None) -> str:
-    text = unicodedata.normalize("NFD", clean_text(value).lower())
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+    protected = clean_text(value).lower().replace("ñ", "__enye__")
+    text = unicodedata.normalize("NFD", protected)
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Mn").replace("__enye__", "ñ")
 
 
 def split_infinitive(infinitive: str) -> dict:

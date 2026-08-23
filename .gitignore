@@ -2,7 +2,15 @@
 __pycache__/
 *.pyc
 backup*.zip
+backup*/
 *.pptx
+Screenshot *.png
+notes_qc_report*.tsv
+notes_manual_candidates.tsv
+batch_*_notes_raw.json
+Untitled
+coverage/
+*.log
 
 .vercel
 .env*
