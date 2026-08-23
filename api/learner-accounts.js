@@ -248,6 +248,10 @@ async function streamToText(stream) {
   return await new Response(stream).text();
 }
 
+function getBlobResultEtag(result) {
+  return cleanText(result?.blob?.etag || result?.etag || result?.headers?.get?.("etag") || "");
+}
+
 function createBlobLearnerDoc(playerName, slug, passcode) {
   const pass = makePasscodeRecord(passcode);
   return {
@@ -298,7 +302,7 @@ async function readBlobLearnerDoc(playerName, slug, passcode) {
       pathname,
       doc: normalizeBlobLearnerDoc(parsed, playerName, slug, passcode),
       created: false,
-      etag: result.etag || ""
+      etag: getBlobResultEtag(result)
     };
   } catch (err) {
     if (/not.?found/i.test(err?.name || "") || /not.?found/i.test(err?.message || "")) {
@@ -608,6 +612,7 @@ module.exports = {
   validateCredentials,
   authenticateLearner,
   accountPayload,
+  getBlobResultEtag,
   readBlobLearnerDoc,
   writeBlobLearnerDoc,
   resetBlobLearnerDoc,

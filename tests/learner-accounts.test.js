@@ -2,7 +2,17 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { resetBlobLearnerDoc } = require("../api/learner-accounts");
+const { getBlobResultEtag, resetBlobLearnerDoc } = require("../api/learner-accounts");
+
+test("reads the current Blob SDK etag shape for safe account overwrites", () => {
+  assert.equal(
+    getBlobResultEtag({
+      blob: { etag: '"current-etag"' },
+      headers: { get: () => '"header-etag"' }
+    }),
+    '"current-etag"'
+  );
+});
 
 test("passcode recovery preserves learner progress and unrelated account data", () => {
   const cards = {
