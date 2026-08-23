@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { getBlobResultEtag, resetBlobLearnerDoc } = require("../api/learner-accounts");
+const { getBlobResultEtag, getBlobWriteConcurrencyOptions, resetBlobLearnerDoc } = require("../api/learner-accounts");
 
 test("reads the current Blob SDK etag shape for safe account overwrites", () => {
   assert.equal(
@@ -12,6 +12,16 @@ test("reads the current Blob SDK etag shape for safe account overwrites", () => 
     }),
     '"current-etag"'
   );
+});
+
+test("owner recovery explicitly overwrites the latest learner document", () => {
+  assert.deepEqual(getBlobWriteConcurrencyOptions('"stale-etag"', { unconditional: true }), {
+    allowOverwrite: true
+  });
+  assert.deepEqual(getBlobWriteConcurrencyOptions('"current-etag"'), {
+    allowOverwrite: true,
+    ifMatch: '"current-etag"'
+  });
 });
 
 test("passcode recovery preserves learner progress and unrelated account data", () => {

@@ -252,6 +252,12 @@ function getBlobResultEtag(result) {
   return cleanText(result?.blob?.etag || result?.etag || result?.headers?.get?.("etag") || "");
 }
 
+function getBlobWriteConcurrencyOptions(etag = "", options = {}) {
+  if (options.unconditional === true) return { allowOverwrite: true };
+  const cleanedEtag = cleanText(etag);
+  return cleanedEtag ? { allowOverwrite: true, ifMatch: cleanedEtag } : { allowOverwrite: false };
+}
+
 function createBlobLearnerDoc(playerName, slug, passcode) {
   const pass = makePasscodeRecord(passcode);
   return {
@@ -317,15 +323,14 @@ async function readBlobLearnerDoc(playerName, slug, passcode) {
   }
 }
 
-async function writeBlobLearnerDoc(pathname, doc, etag = "") {
+async function writeBlobLearnerDoc(pathname, doc, etag = "", options = {}) {
   const { put } = require("@vercel/blob");
   doc.version = LEARNER_ACCOUNT_VERSION;
   doc.updatedAt = new Date().toISOString();
   return await put(pathname, JSON.stringify(doc), {
     access: "private",
     addRandomSuffix: false,
-    allowOverwrite: !!etag,
-    ...(etag ? { ifMatch: etag } : {}),
+    ...getBlobWriteConcurrencyOptions(etag, options),
     contentType: "application/json",
     cacheControlMaxAge: 60
   });
@@ -505,7 +510,9 @@ async function resetBlobPasscode(credentials) {
     credentials.passcode
   );
   resetBlobLearnerDoc(doc, credentials);
-  await writeBlobLearnerDoc(pathname, doc, etag);
+  // Recovery reads directly from origin immediately beforehand. An unconditional
+  // overwrite avoids a stale conditional ETag blocking the owner-only reset.
+  await writeBlobLearnerDoc(pathname, doc, etag, { unconditional: true });
   return doc;
 }
 
@@ -613,6 +620,7 @@ module.exports = {
   authenticateLearner,
   accountPayload,
   getBlobResultEtag,
+  getBlobWriteConcurrencyOptions,
   readBlobLearnerDoc,
   writeBlobLearnerDoc,
   resetBlobLearnerDoc,
